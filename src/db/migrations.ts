@@ -2,6 +2,7 @@ import type {Database} from 'sql.js';
 import {
   ADMIN_SCHEMA_SQL,
   INITIAL_SCHEMA_SQL,
+  INTEGRITY_SCHEMA_SQL,
   SCHOOL_SETTINGS_SCHEMA_SQL,
   WHATSAPP_SCHEMA_SQL,
 } from './schema';
@@ -71,5 +72,53 @@ export function runMigrations(db: Database): void {
   if (currentVersion < 5) {
     db.run(SCHOOL_SETTINGS_SCHEMA_SQL);
     db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)', [5]);
+  }
+
+  if (currentVersion < 6) {
+    db.run(INTEGRITY_SCHEMA_SQL);
+    addColumnIfMissing(db, 'expenses', 'payment_method', "TEXT NOT NULL DEFAULT 'نقدي'");
+    addColumnIfMissing(db, 'payroll_payments', 'payment_method', "TEXT NOT NULL DEFAULT 'نقدي'");
+    addColumnIfMissing(db, 'service_subscriptions', 'status', "TEXT NOT NULL DEFAULT 'نشط'");
+
+    // Backfill enrollment history for existing students
+    db.run(
+      `INSERT OR IGNORE INTO student_enrollments
+         (student_id, academic_year_id, grade_id, section_id, total_fees, status)
+       SELECT id, academic_year_id, grade_id, section_id, total_fees, status
+       FROM students
+       WHERE academic_year_id IS NOT NULL AND grade_id IS NOT NULL AND section_id IS NOT NULL`
+    );
+
+    // Seed permanent counters from existing max IDs/numbers so deleted records never cause collisions
+    const seedCounter = (key: string, nextVal: number) => {
+      db.run(
+        `INSERT INTO id_counters (counter_key, next_val) VALUES (?, ?)
+         ON CONFLICT(counter_key) DO UPDATE SET next_val = MAX(next_val, excluded.next_val)`,
+        [key, Math.max(1, Math.floor(nextVal))]
+      );
+    };
+
+    const maxSt = Number(
+      db.exec('SELECT COALESCE(MAX(id), 0) FROM students')[0]?.values?.[0]?.[0] ?? 0
+    );
+    seedCounter('student_code', maxSt + 1);
+
+    const maxTc = Number(
+      db.exec('SELECT COALESCE(MAX(id), 0) FROM teachers')[0]?.values?.[0]?.[0] ?? 0
+    );
+    seedCounter('teacher_code', 100 + maxTc + 1);
+
+    const maxEmp = Number(
+      db.exec('SELECT COALESCE(MAX(id), 0) FROM staff')[0]?.values?.[0]?.[0] ?? 0
+    );
+    seedCounter('staff_code', maxEmp + 1);
+
+    const maxPay = Number(
+      db.exec('SELECT COALESCE(MAX(id), 0) FROM installment_payments')[0]?.values?.[0]?.[0] ?? 0
+    );
+    const currentYear = new Date().getFullYear();
+    seedCounter(`receipt_${currentYear}`, maxPay + 1);
+
+    db.run('INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)', [6]);
   }
 }

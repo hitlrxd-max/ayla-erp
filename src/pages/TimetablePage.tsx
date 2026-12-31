@@ -13,6 +13,7 @@ import {
 import type {PeriodTiming, Section, Subject, Teacher, TimetableSlot} from '../types';
 import {getDayName} from '../utils/format';
 import {
+  ConfirmModal,
   EmptyState,
   inputClass,
   labelClass,
@@ -57,6 +58,8 @@ export function TimetablePage({
   });
   const [timingModal, setTimingModal] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const loadMeta = async () => {
     const [sec, sub, tc, tm] = await Promise.all([
@@ -97,17 +100,47 @@ export function TimetablePage({
 
   const handleSaveSlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!slotModal) return;
-    await saveTimetableSlot(
-      selectedSectionId,
-      slotModal.day,
-      slotModal.period,
-      slotForm.subject_id ? Number(slotForm.subject_id) : null,
-      slotForm.teacher_id ? Number(slotForm.teacher_id) : null
-    );
-    setSlotModal(null);
-    setSlots(await getTimetableSlots(selectedSectionId));
-    onNotify('success', 'تم تحديث الحصة بنجاح.');
+    if (!slotModal || saving) return;
+    setSaving(true);
+    try {
+      await saveTimetableSlot(
+        selectedSectionId,
+        slotModal.day,
+        slotModal.period,
+        slotForm.subject_id ? Number(slotForm.subject_id) : null,
+        slotForm.teacher_id ? Number(slotForm.teacher_id) : null
+      );
+      setSlotModal(null);
+      setSlots(await getTimetableSlots(selectedSectionId));
+      onNotify('success', 'تم تحديث الحصة بنجاح.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ الحصة (تحقق من تعارض المعلم).');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runAutoGenerate = async () => {
+    if (saving || !selectedSectionId) return;
+    setSaving(true);
+    try {
+      const res = await autoGenerateTimetable(selectedSectionId);
+      setConfirmOverwrite(false);
+      setSlots(await getTimetableSlots(selectedSectionId));
+      const notes: string[] = [`تم توليد ${res.assigned} حصة`];
+      if (res.unassignedTeacherSlots > 0) {
+        notes.push(`${res.unassignedTeacherSlots} حصة بدون معلم مطابق`);
+      }
+      if (res.conflictsAvoided > 0) {
+        notes.push(`تم تجنب ${res.conflictsAvoided} تعارض`);
+      }
+      onNotify('success', `${notes.join(' — ')}.`);
+    } catch (err) {
+      setConfirmOverwrite(false);
+      onNotify('error', err instanceof Error ? err.message : 'تعذر توليد الجدول تلقائياً.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleAutoGenerate = async () => {
@@ -119,15 +152,25 @@ export function TimetablePage({
       onNotify('error', 'الرجاء إضافة المواد الدراسية أولاً قبل توليد الجدول.');
       return;
     }
-    await autoGenerateTimetable(selectedSectionId);
-    setSlots(await getTimetableSlots(selectedSectionId));
-    onNotify('success', 'تم توليد الجدول الدراسي تلقائياً.');
+    if (slots.length > 0) {
+      setConfirmOverwrite(true);
+      return;
+    }
+    await runAutoGenerate();
   };
 
   const handleSaveTimings = async () => {
-    await savePeriodTimings(timings);
-    setTimingModal(false);
-    onNotify('success', 'تم حفظ توقيت الحصص.');
+    if (saving) return;
+    setSaving(true);
+    try {
+      await savePeriodTimings(timings);
+      setTimingModal(false);
+      onNotify('success', 'تم حفظ توقيت الحصص.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ توقيت الحصص.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const selectedSectionLabel = sections.find((s) => s.id === selectedSectionId);
@@ -267,12 +310,12 @@ export function TimetablePage({
             </select>
           </div>
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setSlotModal(null)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setSlotModal(null)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
               <Check className="h-4 w-4" />
-              حفظ
+              {saving ? 'جاري الحفظ...' : 'حفظ'}
             </button>
           </div>
         </form>
@@ -312,14 +355,23 @@ export function TimetablePage({
           ))}
         </div>
         <div className="mt-5 flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-          <button type="button" onClick={() => setTimingModal(false)} className={secondaryBtnClass}>
+          <button type="button" onClick={() => setTimingModal(false)} className={secondaryBtnClass} disabled={saving}>
             إلغاء
           </button>
-          <button type="button" onClick={handleSaveTimings} className={primaryBtnClass}>
-            حفظ التوقيت
+          <button type="button" onClick={handleSaveTimings} className={primaryBtnClass} disabled={saving}>
+            {saving ? 'جاري الحفظ...' : 'حفظ التوقيت'}
           </button>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={confirmOverwrite}
+        title="استبدال الجدول الحالي؟"
+        message="يحتوي جدول هذه الشعبة على حصص مسجلة بالفعل. هل تريد استبدالها بتوليد تلقائي جديد (7 حصص × 5 أيام مع منع تعارض المعلمين)؟"
+        confirmLabel="نعم، استبدل الجدول"
+        onCancel={() => setConfirmOverwrite(false)}
+        onConfirm={() => void runAutoGenerate()}
+      />
 
       <PrintPreviewModal
         open={printOpen}

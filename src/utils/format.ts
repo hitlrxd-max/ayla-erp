@@ -21,21 +21,39 @@ export function formatNumber(value: number | null | undefined): string {
   return (Number.isFinite(num) ? num : 0).toLocaleString('en-US');
 }
 
-export function getTodayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-export function getCurrentMonthISO(): string {
-  return new Date().toISOString().slice(0, 7);
-}
-
-export function addMonthsISO(dateISO: string, months: number): string {
-  const parts = dateISO.split('-').map(Number);
-  const d = new Date(parts[0], parts[1] - 1 + months, parts[2] || 1);
+/** Format a local Date object as YYYY-MM-DD (never UTC) */
+export function formatLocalDateISO(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+export function getTodayISO(): string {
+  return formatLocalDateISO(new Date());
+}
+
+export function getCurrentMonthISO(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+/** Adds months safely clamping to the last valid day of the target month (e.g. Jan 31 + 1m -> Feb 28/29) */
+export function addMonthsISO(dateISO: string, months: number): string {
+  const parts = dateISO.split('-').map(Number);
+  const year = parts[0] || new Date().getFullYear();
+  const monthIdx = (parts[1] || 1) - 1;
+  const origDay = parts[2] || 1;
+
+  const totalMonths = year * 12 + monthIdx + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthIdx = ((totalMonths % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(targetYear, targetMonthIdx + 1, 0).getDate();
+  const clampedDay = Math.min(origDay, lastDayOfTargetMonth);
+
+  return formatLocalDateISO(new Date(targetYear, targetMonthIdx, clampedDay));
 }
 
 export function getInstallmentLabel(no: number): string {
@@ -92,6 +110,13 @@ export const EXPENSE_CATEGORIES = [
 ] as const;
 
 export const PAYMENT_METHODS = ['نقدي', 'تحويل بنكي', 'بطاقة'] as const;
+
+export const CASH_PAYMENT_METHOD = 'نقدي';
+
+export function isCashPaymentMethod(method?: string | null): boolean {
+  const m = (method || '').trim();
+  return m === 'نقدي' || m === 'نقداً';
+}
 
 export const SESSION_REASONS = [
   '',

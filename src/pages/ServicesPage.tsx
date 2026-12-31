@@ -1,8 +1,10 @@
 import {useEffect, useState} from 'react';
-import {Check, DollarSign, Pencil, Plus, UserPlus} from 'lucide-react';
+import {Ban, Check, DollarSign, Pencil, Plus, Trash2, UserPlus} from 'lucide-react';
 import {
   addServiceSubscribers,
+  cancelServiceSubscription,
   collectServicePayment,
+  deleteService,
   generateServiceChargesForMonth,
   getGrades,
   getSections,
@@ -11,7 +13,7 @@ import {
   getStudents,
   saveService,
 } from '../db/repository';
-import type {Grade, Section, ServiceItem, ServiceSubscriber, Student} from '../types';
+import type {Grade, PaymentMethodType, Section, ServiceItem, ServiceSubscriber, Student} from '../types';
 import {
   formatCurrencyFixed,
   getCurrentMonthISO,
@@ -20,6 +22,7 @@ import {
   SERVICE_TYPES,
 } from '../utils/format';
 import {
+  ConfirmModal,
   EmptyState,
   inputClass,
   labelClass,
@@ -45,6 +48,10 @@ export function ServicesPage({
 
   const [serviceModal, setServiceModal] = useState(false);
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
+  const [deleteServiceTarget, setDeleteServiceTarget] = useState<ServiceItem | null>(null);
+  const [cancelSubTarget, setCancelSubTarget] = useState<ServiceSubscriber | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const [svcForm, setSvcForm] = useState({
     name: '',
     service_type: 'حافلة / نقل',
@@ -68,7 +75,7 @@ export function ServicesPage({
   const [payTarget, setPayTarget] = useState<ServiceSubscriber | null>(null);
   const [payForm, setPayForm] = useState({
     amount: 0,
-    method: 'نقدي' as 'نقدي' | 'تحويل بنكي' | 'بطاقة',
+    method: 'نقدي' as PaymentMethodType,
     paid_at: getTodayISO(),
     notes: '',
   });
@@ -125,24 +132,35 @@ export function ServicesPage({
 
   const handleSaveService = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!svcForm.name.trim()) return;
-    await saveService({
-      id: editingService?.id,
-      name: svcForm.name,
-      service_type: svcForm.service_type,
-      billing_cycle: svcForm.billing_cycle,
-      price: Number(svcForm.price),
-      capacity: svcForm.capacity === '' ? null : Number(svcForm.capacity),
-      route_or_area: svcForm.route_or_area,
-      is_active: svcForm.is_active ? 1 : 0,
-    });
-    setServiceModal(false);
-    onNotify('success', editingService ? 'تم تحديث الخدمة.' : 'تمت إضافة الخدمة الجديدة.');
-    onDataChanged();
-    void loadServices();
+    if (saving || !svcForm.name.trim()) return;
+    setSaving(true);
+    try {
+      await saveService({
+        id: editingService?.id,
+        name: svcForm.name,
+        service_type: svcForm.service_type,
+        billing_cycle: svcForm.billing_cycle,
+        price: Number(svcForm.price),
+        capacity: svcForm.capacity === '' ? null : Number(svcForm.capacity),
+        route_or_area: svcForm.route_or_area,
+        is_active: svcForm.is_active ? 1 : 0,
+      });
+      setServiceModal(false);
+      onNotify('success', editingService ? 'تم تحديث الخدمة.' : 'تمت إضافة الخدمة الجديدة.');
+      onDataChanged();
+      void loadServices();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ الخدمة.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openAddSubscribers = async () => {
+    if (!activeService?.is_active) {
+      onNotify('error', 'هذه الخدمة غير مفعّلة حالياً، لا يمكن إضافة مشتركين جدد.');
+      return;
+    }
     const [g, sec, st] = await Promise.all([getGrades(), getSections(), getStudents()]);
     setGrades(g);
     setSections(sec);
@@ -155,14 +173,23 @@ export function ServicesPage({
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!activeService || pickedStudentIds.length === 0) {
       onNotify('error', 'اختر طالباً واحداً على الأقل.');
       return;
     }
-    await addServiceSubscribers(activeService.id, pickedStudentIds, subAmount, pickupPoint);
-    setSubModal(false);
-    onNotify('success', `تم إضافة ${pickedStudentIds.length} مشترك إلى ${activeService.name}.`);
-    void loadServices();
+    setSaving(true);
+    try {
+      await addServiceSubscribers(activeService.id, pickedStudentIds, subAmount, pickupPoint);
+      setSubModal(false);
+      onNotify('success', `تم إضافة ${pickedStudentIds.length} مشترك إلى ${activeService.name}.`);
+      onDataChanged();
+      void loadServices();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر إضافة المشتركين.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const candidateStudents = allStudents.filter((st) => {
@@ -172,15 +199,28 @@ export function ServicesPage({
   });
 
   const handleGenerateMonth = async () => {
-    if (!activeService) return;
-    const count = await generateServiceChargesForMonth(activeService.id, billingMonth);
-    onNotify('success', `تم تسجيل استحقاق شهر ${billingMonth} لـ ${count} مشترك.`);
-    void loadServices();
+    if (!activeService || saving) return;
+    setSaving(true);
+    try {
+      const count = await generateServiceChargesForMonth(activeService.id, billingMonth);
+      onNotify('success', `تم تسجيل استحقاق شهر ${billingMonth} لـ ${count} مشترك.`);
+      onDataChanged();
+      void loadServices();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر تسجيل استحقاق الشهر.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCollect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payTarget) return;
+    if (!payTarget || saving) return;
+    if (payForm.amount <= 0) {
+      onNotify('error', 'الرجاء إدخال مبلغ صحيح أكبر من صفر.');
+      return;
+    }
+    setSaving(true);
     try {
       await collectServicePayment({
         subscription_id: payTarget.id,
@@ -195,7 +235,9 @@ export function ServicesPage({
       onDataChanged();
       void loadServices();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة.');
+      onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة أو تعذر التحصيل.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -211,60 +253,99 @@ export function ServicesPage({
           </button>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-right text-sm">
-            <thead>
-              <tr className="border-b border-[#EBDDF4] bg-[#F3E7FA] text-xs font-bold text-[#4C0585]">
-                <th className="px-4 py-3">الخدمة</th>
-                <th className="px-4 py-3">النوع</th>
-                <th className="px-4 py-3">الدورية</th>
-                <th className="px-4 py-3">السعر</th>
-                <th className="px-4 py-3 text-center">المشتركون</th>
-                <th className="px-4 py-3">المحصل</th>
-                <th className="px-4 py-3">المتبقي</th>
-                <th className="px-4 py-3 text-center">تعديل</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EFE4F6]">
-              {services.map((s) => {
-                const isSelected = s.id === selectedServiceId;
-                return (
-                  <tr
-                    key={s.id}
-                    onClick={() => setSelectedServiceId(s.id)}
-                    className={`cursor-pointer transition ${
-                      isSelected ? 'bg-[#4C0585]/5' : 'hover:bg-[#F6EEFB]/75'
-                    }`}
-                  >
-                    <td className="px-4 py-3">
-                      <div className="font-bold text-[#1F0D30]">{s.name}</div>
-                      <div className="text-[11px] text-[#6E5A7F]">{s.route_or_area || '-'}</div>
-                    </td>
-                    <td className="px-4 py-3 text-[#422859]">{s.service_type}</td>
-                    <td className="px-4 py-3 text-[#6E5A7F]">{s.billing_cycle}</td>
-                    <td className="px-4 py-3 font-semibold tabular-nums">{formatCurrencyFixed(s.price)}</td>
-                    <td className="px-4 py-3 text-center tabular-nums font-bold">{s.subscribers_count ?? 0}</td>
-                    <td className="px-4 py-3 font-bold tabular-nums text-emerald-700">
-                      {formatCurrencyFixed(s.collected_amount)}
-                    </td>
-                    <td className="px-4 py-3 font-bold tabular-nums text-red-600">
-                      {formatCurrencyFixed(s.remaining_amount)}
-                    </td>
-                    <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => openEditService(s)}
-                        className="rounded-lg p-1.5 text-[#6E5A7F] hover:bg-[#F3E7FA] hover:text-[#4C0585] cursor-pointer"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        {services.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              title="لا توجد خدمات مسجلة بعد"
+              action={<button type="button" onClick={openCreateService} className={primaryBtnClass}>إضافة خدمة</button>}
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-sm">
+              <thead>
+                <tr className="border-b border-[#EBDDF4] bg-[#F3E7FA] text-xs font-bold text-[#4C0585]">
+                  <th className="px-4 py-3">الخدمة</th>
+                  <th className="px-4 py-3">النوع</th>
+                  <th className="px-4 py-3">الدورية</th>
+                  <th className="px-4 py-3">السعر</th>
+                  <th className="px-4 py-3 text-center">المشتركون / السعة</th>
+                  <th className="px-4 py-3">المحصل</th>
+                  <th className="px-4 py-3">المتبقي</th>
+                  <th className="px-4 py-3 text-center">الحالة</th>
+                  <th className="px-4 py-3 text-center">إجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFE4F6]">
+                {services.map((s) => {
+                  const isSelected = s.id === selectedServiceId;
+                  const count = s.subscribers_count ?? 0;
+                  const isFull = s.capacity !== null && s.capacity > 0 && count >= s.capacity;
+                  return (
+                    <tr
+                      key={s.id}
+                      onClick={() => setSelectedServiceId(s.id)}
+                      className={`cursor-pointer transition ${
+                        isSelected ? 'bg-[#4C0585]/5' : 'hover:bg-[#F6EEFB]/75'
+                      }`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="font-bold text-[#1F0D30]">{s.name}</div>
+                        <div className="text-[11px] text-[#6E5A7F]">{s.route_or_area || '-'}</div>
+                      </td>
+                      <td className="px-4 py-3 text-[#422859]">{s.service_type}</td>
+                      <td className="px-4 py-3 text-[#6E5A7F]">{s.billing_cycle}</td>
+                      <td className="px-4 py-3 font-semibold tabular-nums">{formatCurrencyFixed(s.price)}</td>
+                      <td className="px-4 py-3 text-center tabular-nums font-bold">
+                        <span className={isFull ? 'text-red-600' : 'text-[#1F0D30]'}>
+                          {count}
+                          {s.capacity ? ` / ${s.capacity}` : ''}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-bold tabular-nums text-emerald-700">
+                        {formatCurrencyFixed(s.collected_amount)}
+                      </td>
+                      <td className="px-4 py-3 font-bold tabular-nums text-red-600">
+                        {formatCurrencyFixed(s.remaining_amount)}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span
+                          className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                            s.is_active
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : 'border-slate-200 bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {s.is_active ? 'مفعّلة' : 'موقوفة'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            title="تعديل الخدمة"
+                            onClick={() => openEditService(s)}
+                            className="rounded-lg p-1.5 text-[#6E5A7F] hover:bg-[#F3E7FA] hover:text-[#4C0585] cursor-pointer"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            title="حذف الخدمة"
+                            onClick={() => setDeleteServiceTarget(s)}
+                            className="rounded-lg p-1.5 text-[#6E5A7F] hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* Lower Card: Subscribers */}
@@ -298,10 +379,20 @@ export function ServicesPage({
               >
                 المتأخرون
               </button>
-              <button type="button" onClick={handleGenerateMonth} className={secondaryBtnClass}>
+              <button
+                type="button"
+                onClick={handleGenerateMonth}
+                className={secondaryBtnClass}
+                disabled={saving}
+              >
                 تسجيل استحقاق الشهر
               </button>
-              <button type="button" onClick={openAddSubscribers} className={primaryBtnClass}>
+              <button
+                type="button"
+                onClick={openAddSubscribers}
+                className={primaryBtnClass}
+                disabled={!activeService.is_active}
+              >
                 <UserPlus className="h-4 w-4" />
                 إضافة مشتركين
               </button>
@@ -322,45 +413,75 @@ export function ServicesPage({
                     <th className="px-4 py-3">المبلغ</th>
                     <th className="px-4 py-3">المدفوع</th>
                     <th className="px-4 py-3">المتبقي</th>
+                    <th className="px-4 py-3">الحالة</th>
                     <th className="px-4 py-3">ملاحظة / الصعود</th>
-                    <th className="px-4 py-3 text-center">تحصيل</th>
+                    <th className="px-4 py-3 text-center">إجراءات</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE4F6]">
-                  {displayedSubs.map((sub) => (
-                    <tr key={sub.id} className="hover:bg-[#F6EEFB]/75">
-                      <td className="px-4 py-3 font-bold text-[#1F0D30]">{sub.student_name}</td>
-                      <td className="px-4 py-3 text-[#6E5A7F]">
-                        {sub.grade_name} / {sub.section_name}
-                      </td>
-                      <td className="px-4 py-3 tabular-nums">{formatCurrencyFixed(sub.amount)}</td>
-                      <td className="px-4 py-3 font-bold tabular-nums text-emerald-700">
-                        {formatCurrencyFixed(sub.total_paid)}
-                      </td>
-                      <td className="px-4 py-3 font-bold tabular-nums text-red-600">
-                        {formatCurrencyFixed(sub.remaining)}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-[#6E5A7F]">{sub.pickup_point || sub.notes || '-'}</td>
-                      <td className="px-4 py-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPayTarget(sub);
-                            setPayForm({
-                              amount: sub.month_remaining || sub.amount,
-                              method: 'نقدي',
-                              paid_at: getTodayISO(),
-                              notes: '',
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#4C0585]/30 bg-[#4C0585]/10 px-2.5 py-1 text-xs font-bold text-[#4C0585] hover:bg-[#4C0585] hover:text-white cursor-pointer"
-                        >
-                          <DollarSign className="h-3.5 w-3.5" />
-                          تحصيل
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {displayedSubs.map((sub) => {
+                    const isCancelled = sub.status === 'ملغي';
+                    return (
+                      <tr key={sub.id} className={`hover:bg-[#F6EEFB]/75 ${isCancelled ? 'opacity-65' : ''}`}>
+                        <td className="px-4 py-3 font-bold text-[#1F0D30]">{sub.student_name}</td>
+                        <td className="px-4 py-3 text-[#6E5A7F]">
+                          {sub.grade_name} / {sub.section_name}
+                        </td>
+                        <td className="px-4 py-3 tabular-nums">{formatCurrencyFixed(sub.amount)}</td>
+                        <td className="px-4 py-3 font-bold tabular-nums text-emerald-700">
+                          {formatCurrencyFixed(sub.total_paid)}
+                        </td>
+                        <td className="px-4 py-3 font-bold tabular-nums text-red-600">
+                          {formatCurrencyFixed(sub.remaining)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                              isCancelled
+                                ? 'border-red-200 bg-red-50 text-red-700'
+                                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {isCancelled ? 'ملغي' : 'نشط'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-[#6E5A7F]">{sub.pickup_point || sub.notes || '-'}</td>
+                        <td className="px-4 py-3 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            {!isCancelled && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPayTarget(sub);
+                                    const monthRem = sub.month_remaining ?? 0;
+                                    setPayForm({
+                                      amount: monthRem > 0 ? monthRem : sub.remaining > 0 ? sub.remaining : sub.amount,
+                                      method: 'نقدي',
+                                      paid_at: getTodayISO(),
+                                      notes: '',
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#4C0585]/30 bg-[#4C0585]/10 px-2.5 py-1 text-xs font-bold text-[#4C0585] hover:bg-[#4C0585] hover:text-white cursor-pointer"
+                                >
+                                  <DollarSign className="h-3.5 w-3.5" />
+                                  تحصيل
+                                </button>
+                                <button
+                                  type="button"
+                                  title="إلغاء الاشتراك"
+                                  onClick={() => setCancelSubTarget(sub)}
+                                  className="rounded-lg p-1.5 text-[#6E5A7F] hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                >
+                                  <Ban className="h-4 w-4" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -419,6 +540,7 @@ export function ServicesPage({
                 type="number"
                 required
                 min={0}
+                step="any"
                 className={`${inputClass} tabular-nums`}
                 value={svcForm.price}
                 onChange={(e) => setSvcForm({...svcForm, price: Number(e.target.value)})}
@@ -453,12 +575,12 @@ export function ServicesPage({
             الخدمة مفعّلة
           </label>
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setServiceModal(false)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setServiceModal(false)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
               <Check className="h-4 w-4" />
-              حفظ
+              {saving ? 'جاري الحفظ...' : 'حفظ'}
             </button>
           </div>
         </form>
@@ -508,6 +630,8 @@ export function ServicesPage({
               <label className={labelClass}>المبلغ لكل مشترك (د.ل)</label>
               <input
                 type="number"
+                min={0}
+                step="any"
                 className={`${inputClass} tabular-nums`}
                 value={subAmount}
                 onChange={(e) => setSubAmount(Number(e.target.value))}
@@ -553,11 +677,11 @@ export function ServicesPage({
           </div>
 
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setSubModal(false)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setSubModal(false)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
-              اشتراك ({pickedStudentIds.length})
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
+              {saving ? 'جاري الإضافة...' : `اشتراك (${pickedStudentIds.length})`}
             </button>
           </div>
         </form>
@@ -577,9 +701,10 @@ export function ServicesPage({
             <input
               type="number"
               required
-              min={1}
+              min={0.01}
+              step="any"
               className={`${inputClass} tabular-nums`}
-              value={payForm.amount}
+              value={payForm.amount || ''}
               onChange={(e) => setPayForm({...payForm, amount: Number(e.target.value)})}
             />
           </div>
@@ -589,7 +714,7 @@ export function ServicesPage({
               <select
                 className={inputClass}
                 value={payForm.method}
-                onChange={(e) => setPayForm({...payForm, method: e.target.value as 'نقدي' | 'تحويل بنكي' | 'بطاقة'})}
+                onChange={(e) => setPayForm({...payForm, method: e.target.value as PaymentMethodType})}
               >
                 {PAYMENT_METHODS.map((m) => (
                   <option key={m} value={m}>
@@ -620,15 +745,59 @@ export function ServicesPage({
             />
           </div>
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setPayTarget(null)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setPayTarget(null)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
-              تسجيل التحصيل
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
+              {saving ? 'جاري التسجيل...' : 'تسجيل التحصيل'}
             </button>
           </div>
         </form>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(deleteServiceTarget)}
+        title="حذف الخدمة"
+        message={`هل أنت متأكد من حذف الخدمة "${deleteServiceTarget?.name}"؟ لا يمكن الحذف إذا كان هناك مشتركون أو دفعات مرتبطة.`}
+        onCancel={() => setDeleteServiceTarget(null)}
+        onConfirm={async () => {
+          if (!deleteServiceTarget) return;
+          try {
+            await deleteService(deleteServiceTarget.id);
+            setDeleteServiceTarget(null);
+            onNotify('success', 'تم حذف الخدمة.');
+            onDataChanged();
+            void loadServices();
+          } catch (err) {
+            setDeleteServiceTarget(null);
+            onNotify('error', err instanceof Error ? err.message : 'تعذر حذف الخدمة.');
+          }
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(cancelSubTarget)}
+        title="إلغاء اشتراك الطالب"
+        message={`هل أنت متأكد من إلغاء اشتراك "${cancelSubTarget?.student_name}" في خدمة "${activeService?.name}"؟ (تُحفظ الدفعات السابقة للسجل المالي)`}
+        confirmLabel="نعم، إلغاء الاشتراك"
+        onCancel={() => setCancelSubTarget(null)}
+        onConfirm={async () => {
+          if (!cancelSubTarget) return;
+          try {
+            const res = await cancelServiceSubscription(cancelSubTarget.id);
+            setCancelSubTarget(null);
+            onNotify(
+              'success',
+              res === 'deleted' ? 'تم حذف الاشتراك.' : 'تم إلغاء الاشتراك مع الاحتفاظ بسجل الدفعات السابقة.'
+            );
+            onDataChanged();
+            void loadServices();
+          } catch (err) {
+            setCancelSubTarget(null);
+            onNotify('error', err instanceof Error ? err.message : 'تعذر إلغاء الاشتراك.');
+          }
+        }}
+      />
     </div>
   );
 }

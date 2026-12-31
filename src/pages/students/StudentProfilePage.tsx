@@ -244,7 +244,19 @@ export function StudentProfilePage({
     );
   }
 
-  const {student, installments, payments, grades, attendance, missingDocs, deliveredDocs, summary} = data;
+  const {
+    student,
+    installments,
+    previousInstallments = [],
+    payments,
+    discounts = [],
+    enrollments = [],
+    grades,
+    attendance,
+    missingDocs,
+    deliveredDocs,
+    summary,
+  } = data;
   const monogram = student.full_name?.trim().charAt(0) || 'ط';
 
   return (
@@ -357,15 +369,28 @@ export function StudentProfilePage({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold tabular-nums pt-0.5">
                 <span className="text-emerald-700">
-                  المدفوع: {formatCurrencyFixed(summary.totalPaid)}
+                  المدفوع (السنة الحالية): {formatCurrencyFixed(summary.totalPaid)}
                 </span>
                 <span className="text-[#6E5A7F]">
-                  الإجمالي: {formatCurrencyFixed(summary.totalDue)}
+                  المطلوب بعد الخصومات: {formatCurrencyFixed(summary.totalDue)}
                 </span>
+                {summary.totalDiscounts > 0 && (
+                  <span className="text-[#4C0585]">
+                    الخصومات: {formatCurrencyFixed(summary.totalDiscounts)}
+                  </span>
+                )}
                 <span className="text-red-600">
-                  المتبقي: {formatCurrencyFixed(summary.remaining)}
+                  المتبقي (السنة الحالية): {formatCurrencyFixed(summary.remaining)}
                 </span>
               </div>
+              {(summary.previousYearsDebt ?? 0) > 0 && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs font-bold text-red-700 tabular-nums">
+                  <span>ديون متبقية من سنوات سابقة: {formatCurrencyFixed(summary.previousYearsDebt)}</span>
+                  <span>
+                    إجمالي المتبقي الكلي: {formatCurrencyFixed(summary.grandTotalRemaining ?? summary.remaining + (summary.previousYearsDebt ?? 0))}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -660,6 +685,83 @@ export function StudentProfilePage({
             </div>
           </section>
         </div>
+
+        {/* Previous Years Debt / Discounts / Enrollment History */}
+        {(previousInstallments.length > 0 || discounts.length > 0 || enrollments.length > 0) && (
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            {previousInstallments.length > 0 && (
+              <section className="overflow-hidden rounded-2xl border border-red-200 bg-[#FFFDFE] shadow-[0_1px_3px_rgba(76,5,133,0.04)]">
+                <div className="flex items-center gap-2 border-b border-red-200 bg-red-50/60 px-5 py-3 text-sm font-bold text-red-700">
+                  <AlertTriangle className="h-4 w-4" />
+                  <span>متبقي سنوات سابقة</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <tbody className="divide-y divide-[#EFE4F6]">
+                      {previousInstallments.map((inst) => (
+                        <tr key={inst.id}>
+                          <td className="px-4 py-2.5 font-bold text-[#1F0D30]">{inst.label}</td>
+                          <td className="px-3 py-2.5 tabular-nums text-[#6E5A7F]" dir="ltr">{inst.due_date}</td>
+                          <td className="px-3 py-2.5 font-bold tabular-nums text-red-600">
+                            {formatCurrencyFixed(inst.remaining_amount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
+            {discounts.length > 0 && (
+              <section className="overflow-hidden rounded-2xl border border-[#EBDDF4] bg-[#FFFDFE] shadow-[0_1px_3px_rgba(76,5,133,0.04)]">
+                <div className="flex items-center gap-2 border-b border-[#EBDDF4] bg-[#FBF7FE] px-5 py-3 text-sm font-bold text-[#4C0585]">
+                  <Receipt className="h-4 w-4" />
+                  <span>الخصومات الممنوحة</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <tbody className="divide-y divide-[#EFE4F6]">
+                      {discounts.map((d) => (
+                        <tr key={d.id}>
+                          <td className="px-4 py-2.5 font-bold text-[#1F0D30]">{d.reason}</td>
+                          <td className="px-3 py-2.5 tabular-nums text-[#6E5A7F]" dir="ltr">{d.discount_date}</td>
+                          <td className="px-3 py-2.5 font-bold tabular-nums text-[#4C0585]">
+                            {formatCurrencyFixed(d.amount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
+            {enrollments.length > 0 && (
+              <section className="overflow-hidden rounded-2xl border border-[#EBDDF4] bg-[#FFFDFE] shadow-[0_1px_3px_rgba(76,5,133,0.04)]">
+                <div className="flex items-center gap-2 border-b border-[#EBDDF4] bg-[#FBF7FE] px-5 py-3 text-sm font-bold text-[#4C0585]">
+                  <GraduationCap className="h-4 w-4" />
+                  <span>سجل القيد بالسنوات</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <tbody className="divide-y divide-[#EFE4F6]">
+                      {enrollments.map((en) => (
+                        <tr key={en.id}>
+                          <td className="px-4 py-2.5 font-bold text-[#1F0D30]">{en.academic_year_name || '-'}</td>
+                          <td className="px-3 py-2.5 text-[#422859]">
+                            {en.grade_name} / {en.section_name}
+                          </td>
+                          <td className="px-3 py-2.5 text-[11px] font-bold text-[#6E5A7F]">{en.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Record Payment Modal */}

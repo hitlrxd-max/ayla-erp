@@ -1,14 +1,16 @@
 import {useEffect, useRef, useState} from 'react';
-import {Database, Download, FileJson, RefreshCw, Trash2, Upload} from 'lucide-react';
+import {Database, Download, FileJson, History, RefreshCw, Trash2, Upload} from 'lucide-react';
 import {
   clearAllData,
   exportJSONSnapshot,
   exportSQLiteBinary,
+  getPreRestoreBackupMeta,
   importSQLiteBinary,
+  restorePreRestoreBackup,
 } from '../db/client';
 import {appendAuditEntry} from '../db/adminRepository';
 import {activeSyncAdapter, type SyncStatus} from '../sync';
-import {downloadBlob} from '../utils/format';
+import {downloadBlob, getTodayISO} from '../utils/format';
 import {ConfirmModal, Modal, primaryBtnClass, secondaryBtnClass} from './ui';
 
 export function BackupSyncModal({
@@ -24,12 +26,15 @@ export function BackupSyncModal({
 }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [backupMeta, setBackupMeta] = useState<{savedAt: string} | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [confirmRollbackOpen, setConfirmRollbackOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     void activeSyncAdapter.getStatus().then(setSyncStatus);
+    void getPreRestoreBackupMeta().then(setBackupMeta);
   }, [open]);
 
   const handleExportSQLite = () => {
@@ -38,7 +43,7 @@ export function BackupSyncModal({
       const buffer = bytes.slice().buffer;
       downloadBlob(
         new Blob([buffer], {type: 'application/x-sqlite3'}),
-        `ayla-erp-backup-${new Date().toISOString().slice(0, 10)}.sqlite`
+        `ayla-erp-backup-${getTodayISO()}.sqlite`
       );
       void appendAuditEntry({
         entityType: 'backup',
@@ -58,7 +63,7 @@ export function BackupSyncModal({
       const json = exportJSONSnapshot();
       downloadBlob(
         new Blob([json], {type: 'application/json;charset=utf-8'}),
-        `ayla-erp-snapshot-${new Date().toISOString().slice(0, 10)}.json`
+        `ayla-erp-snapshot-${getTodayISO()}.json`
       );
       void appendAuditEntry({
         entityType: 'backup',
@@ -86,10 +91,28 @@ export function BackupSyncModal({
         sectionLabel: 'النسخ الاحتياطي',
       });
       onDataChanged();
-      onNotify('success', 'تم استيراد قاعدة بيانات SQLite وتحديث البيانات.');
+      onNotify('success', 'تم التحقق من الملف وأخذ نسخة أمان تلقائية واستعادة البيانات بنجاح.');
       onClose();
-    } catch {
-      onNotify('error', 'الملف غير صالح كقاعدة بيانات SQLite.');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'الملف غير صالح كقاعدة بيانات SQLite لنظام آيلا.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollbackBackup = async () => {
+    setBusy(true);
+    try {
+      await restorePreRestoreBackup();
+      setConfirmRollbackOpen(false);
+      onDataChanged();
+      onNotify('success', 'تم استرجاع نسخة الأمان التلقائية بنجاح.');
+      onClose();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر استرجاع نسخة الأمان.');
     } finally {
       setBusy(false);
     }
@@ -103,14 +126,20 @@ export function BackupSyncModal({
       onDataChanged();
       onNotify('success', 'تم تفريغ قاعدة البيانات المحلية والبدء بقاعدة فارغة.');
       onClose();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر تفريغ قاعدة البيانات.');
     } finally {
       setBusy(false);
     }
   };
 
   const handleSyncTest = async () => {
-    const res = await activeSyncAdapter.push();
-    onNotify(res.success ? 'success' : 'error', res.message);
+    try {
+      const res = await activeSyncAdapter.push();
+      onNotify(res.success ? 'success' : 'error', res.message);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر فحص محول المزامنة.');
+    }
   };
 
   return (
@@ -127,10 +156,14 @@ export function BackupSyncModal({
           <div className="rounded-xl border border-[#EBDDF4] bg-[#FBF7FE] p-4">
             <div className="flex items-center gap-2 text-sm font-bold text-[#4C0585]">
               <Database className="h-4 w-4 text-[#4C0585]" />
-              <span>وضع التشغيل: {syncStatus?.mode === 'remote' ? 'مزامنة سحابية' : 'محلي أولاً (LocalOnlyAdapter)'}</span>
+              <span>
+                وضع التشغيل:{' '}
+                {syncStatus?.mode === 'remote' ? 'مزامنة سحابية' : 'محلي أولاً (LocalOnlyAdapter)'}
+              </span>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-[#6E5A7F]">
-              تُحفظ جميع الجداول والسجلات المالية داخل قاعدة بيانات SQLite حقيقية في المتصفح (IndexedDB) وتعمل بشكل كامل دون إنترنت.
+              تُحفظ جميع الجداول والسجلات المالية داخل قاعدة بيانات SQLite حقيقية في المتصفح
+              (IndexedDB) مع حماية ضد تعارض التبويبات ونسخة أمان تلقائية قبل الاستعادة.
             </p>
           </div>
 
@@ -149,7 +182,7 @@ export function BackupSyncModal({
           <div className="rounded-xl border border-dashed border-[#D5BBE6] bg-[#FCF9FE] p-4">
             <p className="text-xs font-semibold text-[#4C0585]">استيراد قاعدة بيانات (.sqlite)</p>
             <p className="mt-1 text-xs text-[#6E5A7F]">
-              سيتم استبدال البيانات المحلية الحالية بمحتوى الملف المختار.
+              يتم التحقق من الجداول الأساسية للنظام وأخذ نسخة أمان تلقائية من بياناتك الحالية قبل الاستبدال.
             </p>
             <input
               ref={fileRef}
@@ -162,20 +195,41 @@ export function BackupSyncModal({
                 e.target.value = '';
               }}
             />
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => fileRef.current?.click()}
-              className={`${secondaryBtnClass} mt-3`}
-            >
-              <Upload className="h-4 w-4 text-[#4C0585]" />
-              اختيار ملف للاستعادة
-            </button>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => fileRef.current?.click()}
+                className={secondaryBtnClass}
+              >
+                <Upload className="h-4 w-4 text-[#4C0585]" />
+                اختيار ملف للاستعادة
+              </button>
+              {backupMeta && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmRollbackOpen(true)}
+                  className={secondaryBtnClass}
+                >
+                  <History className="h-4 w-4 text-[#4C0585]" />
+                  استرجاع نسخة الأمان التلقائية
+                </button>
+              )}
+            </div>
+            {backupMeta && (
+              <p className="mt-2 text-[11px] text-[#6E5A7F]">
+                آخر نسخة أمان تلقائية:{' '}
+                <span dir="ltr" className="font-mono tabular-nums">
+                  {backupMeta.savedAt.replace('T', ' ').slice(0, 16)}
+                </span>
+              </p>
+            )}
           </div>
 
           {/* Actions */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={handleSyncTest} className={secondaryBtnClass}>
+            <button type="button" onClick={() => void handleSyncTest()} className={secondaryBtnClass}>
               <RefreshCw className="h-4 w-4" />
               فحص محول المزامنة
             </button>
@@ -193,9 +247,18 @@ export function BackupSyncModal({
       </Modal>
 
       <ConfirmModal
+        open={confirmRollbackOpen}
+        title="استرجاع نسخة الأمان التلقائية"
+        message="سيتم استرجاع قاعدة البيانات التي تم حفظها تلقائياً قبل آخر عملية استعادة أو تفريغ."
+        confirmLabel="استرجاع النسخة"
+        onConfirm={() => void handleRollbackBackup()}
+        onCancel={() => setConfirmRollbackOpen(false)}
+      />
+
+      <ConfirmModal
         open={confirmClearOpen}
         title="تأكيد تفريغ قاعدة البيانات"
-        message="سيتم حذف جميع السجلات المحلية نهائياً والبدء بقاعدة بيانات فارغة (بدون أي بيانات تجريبية). يُنصح بتصدير نسخة احتياطية .sqlite أولاً."
+        message="سيتم حفظ نسخة أمان تلقائية ثم حذف جميع السجلات المحلية والبدء بقاعدة بيانات فارغة. يُنصح بتصدير ملف .sqlite أيضاً."
         confirmLabel="تفريغ جميع البيانات"
         onConfirm={() => void handleClearAll()}
         onCancel={() => setConfirmClearOpen(false)}

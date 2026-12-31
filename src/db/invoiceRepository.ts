@@ -1,6 +1,10 @@
 import {execute, getDB, queryAll, queryOne} from './client';
 import {appendAuditEntry, enqueueAdminSync} from './adminRepository';
-import {computeInstallmentStatus, reconcileStudentInstallments} from './studentProfileRepository';
+import {computeStudentYearBalance} from './balanceHelper';
+import {
+  computeInstallmentStatus,
+  reconcileStudentInstallmentsSync,
+} from './studentProfileRepository';
 import type {
   InvoiceFeeRow,
   InvoicePaymentMethodOption,
@@ -156,7 +160,7 @@ export async function saveSchoolSettings(input: {
 
 export async function getStudentInvoiceData(studentId: number): Promise<TuitionInvoiceData | null> {
   const db = await getDB();
-  await reconcileStudentInstallments(studentId);
+  reconcileStudentInstallmentsSync(db, studentId);
 
   const student = queryOne<Student>(
     db,
@@ -169,18 +173,16 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
   );
   if (!student) return null;
 
+  const yearId = student.academic_year_id;
   const yearRow = queryOne<{name: string}>(
     db,
     'SELECT name FROM academic_years WHERE id = ?',
-    [student.academic_year_id]
+    [yearId]
   );
-  const activeYearRow = !yearRow
-    ? queryOne<{name: string}>(
-        db,
-        'SELECT name FROM academic_years WHERE is_current = 1 ORDER BY id DESC LIMIT 1'
-      )
-    : null;
-  const academicYearName = yearRow?.name || activeYearRow?.name || '-';
+  const academicYearName = yearRow?.name || '-';
+
+  // Unified balance strictly scoped to the student's current academic year + separate previous years debt
+  const balance = computeStudentYearBalance(db, studentId, yearId);
 
   const rawInstallments = queryAll<{
     id: number;
@@ -193,9 +195,9 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
     db,
     `SELECT id, installment_no, label, amount, paid_amount, due_date
      FROM installments
-     WHERE student_id = ?
+     WHERE student_id = ? AND academic_year_id = ?
      ORDER BY due_date ASC, installment_no ASC, id ASC`,
-    [studentId]
+    [studentId, yearId]
   );
 
   const latestInstPayment = queryOne<{
@@ -205,34 +207,22 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
     paid_at: string;
   }>(
     db,
-    `SELECT id, receipt_no, method, paid_at
-     FROM installment_payments
-     WHERE student_id = ?
-     ORDER BY paid_at DESC, id DESC
+    `SELECT p.id, p.receipt_no, p.method, p.paid_at
+     FROM installment_payments p
+     JOIN installments i ON i.id = p.installment_id
+     WHERE p.student_id = ? AND i.academic_year_id = ?
+     ORDER BY p.paid_at DESC, p.id DESC
      LIMIT 1`,
-    [studentId]
+    [studentId, yearId]
   );
 
-  const totalInstPaymentsRow = queryOne<{total: number}>(
-    db,
-    'SELECT COALESCE(SUM(amount), 0) AS total FROM installment_payments WHERE student_id = ?',
-    [studentId]
-  );
-  const totalInstPaid = Number((totalInstPaymentsRow?.total ?? 0).toFixed(2));
-
-  const discountRow = queryOne<{total: number}>(
-    db,
-    'SELECT COALESCE(SUM(amount), 0) AS total FROM discounts WHERE student_id = ?',
-    [studentId]
-  );
-  const totalDiscounts = Number((discountRow?.total ?? 0).toFixed(2));
-
-  // Real service subscriptions assigned to this student (e.g., Transport, Uniform, Canteen)
+  // Active service subscriptions for this student (exclude cancelled unless unpaid balance remains)
   const serviceSubs = queryAll<{
     subscription_id: number;
     service_name: string;
     service_type: string;
     base_amount: number;
+    status: string;
     charged_total: number;
     paid_total: number;
     latest_method: string | null;
@@ -244,6 +234,7 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
        srv.name AS service_name,
        srv.service_type AS service_type,
        sub.amount AS base_amount,
+       COALESCE(sub.status, 'نشط') AS status,
        COALESCE((SELECT SUM(sc.amount) FROM service_charges sc WHERE sc.subscription_id = sub.id), 0) AS charged_total,
        COALESCE((SELECT SUM(sp.amount) FROM service_payments sp WHERE sp.subscription_id = sub.id), 0) AS paid_total,
        (SELECT sp.method FROM service_payments sp WHERE sp.subscription_id = sub.id ORDER BY sp.paid_at DESC, sp.id DESC LIMIT 1) AS latest_method,
@@ -256,10 +247,9 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
   );
 
   const rows: InvoiceFeeRow[] = [];
+  const overallInstFullyPaid = balance.totalDue > 0 && balance.remaining <= 0.01;
 
   if (rawInstallments.length > 0) {
-    const instDueSum = rawInstallments.reduce((acc, i) => acc + Number(i.amount || 0), 0);
-    const overallInstFullyPaid = instDueSum > 0 && instDueSum - totalInstPaid <= 0.01;
     for (const inst of rawInstallments) {
       const due = Number(Number(inst.amount || 0).toFixed(2));
       const paid = Number(Number(inst.paid_amount || 0).toFixed(2));
@@ -274,18 +264,19 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
         statusNote: status,
       });
     }
-  } else if (Number(student.total_fees || 0) > 0) {
-    const due = Math.max(0, Number((Number(student.total_fees || 0) - totalDiscounts).toFixed(2)));
-    const paid = totalInstPaid;
-    const rem = Math.max(0, Number((due - paid).toFixed(2)));
+  } else if (balance.totalDue > 0 || balance.totalDiscounts > 0) {
     const status =
-      rem <= 0.01 && due > 0 ? 'مدفوع' : paid > 0.01 ? 'جزئي' : 'مستحق';
+      balance.remaining <= 0.01 && balance.totalDue > 0
+        ? 'مدفوع'
+        : balance.totalPaid > 0.01
+        ? 'جزئي'
+        : 'مستحق';
     rows.push({
       key: `tuition-${student.id}`,
-      label: totalDiscounts > 0 ? 'الرسوم الدراسية (بعد الخصم)' : 'الرسوم الدراسية',
-      due,
-      paid,
-      remaining: rem,
+      label: balance.totalDiscounts > 0 ? 'الرسوم الدراسية (بعد الخصم)' : 'الرسوم الدراسية',
+      due: balance.totalDue,
+      paid: balance.totalPaid,
+      remaining: balance.remaining,
       statusNote: status,
     });
   }
@@ -296,9 +287,15 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
 
   for (const sub of serviceSubs) {
     const due = Number(
-      (Number(sub.charged_total) > 0 ? Number(sub.charged_total) : Number(sub.base_amount || 0)).toFixed(2)
+      (Number(sub.charged_total) > 0
+        ? Number(sub.charged_total)
+        : sub.status === 'ملغي'
+        ? 0
+        : Number(sub.base_amount || 0)
+      ).toFixed(2)
     );
     const paid = Number(Number(sub.paid_total || 0).toFixed(2));
+    if (due <= 0.01 && paid <= 0.01) continue;
     const rem = Math.max(0, Number((due - paid).toFixed(2)));
     servicesDueSum += due;
     servicesPaidSum += paid;
@@ -316,7 +313,7 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
 
     rows.push({
       key: `srv-${sub.subscription_id}`,
-      label,
+      label: sub.status === 'ملغي' ? `${label} (ملغي)` : label,
       due,
       paid,
       remaining: rem,
@@ -324,16 +321,22 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
     });
   }
 
-  const instTotalDue =
-    rawInstallments.length > 0
-      ? rawInstallments.reduce((acc, i) => acc + Number(i.amount || 0), 0)
-      : Math.max(0, Number(student.total_fees || 0) - totalDiscounts);
+  // Separate line item for previous academic years debt
+  if (balance.previousYearsDebt > 0.01) {
+    rows.push({
+      key: `prev-years-${student.id}`,
+      label: 'رصيد متبقٍ من سنوات سابقة',
+      due: balance.previousYearsDebt,
+      paid: 0,
+      remaining: balance.previousYearsDebt,
+      statusNote: 'دين سابق',
+    });
+  }
 
-  const totalDue = Number((instTotalDue + servicesDueSum).toFixed(2));
-  const totalPaid = Number((totalInstPaid + servicesPaidSum).toFixed(2));
+  const totalDue = Number((balance.totalDue + servicesDueSum + balance.previousYearsDebt).toFixed(2));
+  const totalPaid = Number((balance.totalPaid + servicesPaidSum).toFixed(2));
   const remaining = Math.max(0, Number((totalDue - totalPaid).toFixed(2)));
 
-  // Determine latest payment method across installment and service payments
   let rawLatestMethod: string | null = latestInstPayment?.method ?? null;
   if (
     latestServicePayment &&
@@ -355,9 +358,9 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
   return {
     student: {
       ...student,
-      paid_amount: totalPaid,
-      discount_amount: totalDiscounts,
-      remaining_amount: remaining,
+      paid_amount: balance.totalPaid,
+      discount_amount: balance.totalDiscounts,
+      remaining_amount: balance.remaining,
     },
     academicYearName,
     invoiceNumber,
@@ -365,7 +368,8 @@ export async function getStudentInvoiceData(studentId: number): Promise<TuitionI
     rows,
     totalDue,
     totalPaid,
-    totalDiscounts,
+    totalDiscounts: balance.totalDiscounts,
+    previousYearsDebt: balance.previousYearsDebt,
     remaining,
     latestPaymentMethod: mapPaymentMethodToInvoiceOption(rawLatestMethod),
     schoolSettings,

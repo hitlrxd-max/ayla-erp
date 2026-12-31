@@ -4,7 +4,7 @@ import {
   deleteDiscount,
   getAcademicYears,
   getCashCountForDate,
-  getCashLedgerForDate,
+  getCashSummaryForDate,
   getDiscounts,
   getFinancialReport,
   getFinancialSettings,
@@ -383,24 +383,43 @@ function CashLedgerTab({
 }) {
   const [date, setDate] = useState(getTodayISO());
   const [entries, setEntries] = useState<CashLedgerEntry[]>([]);
+  const [summary, setSummary] = useState({
+    openingBalance: 0,
+    previousDaysNetCash: 0,
+    todayCashInflow: 0,
+    todayCashOutflow: 0,
+    expectedCash: 0,
+    nonCashInflow: 0,
+    nonCashOutflow: 0,
+  });
   const [existingCount, setExistingCount] = useState<CashCount | null>(null);
-  const [countedAmount, setCountedAmount] = useState<number>(0);
+  const [countedInput, setCountedInput] = useState<string>('');
   const [notes, setNotes] = useState('');
   const [printOpen, setPrintOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const load = async () => {
-    const [rows, count] = await Promise.all([
-      getCashLedgerForDate(date),
+    const [cashData, count] = await Promise.all([
+      getCashSummaryForDate(date),
       getCashCountForDate(date),
     ]);
-    setEntries(rows);
+    setEntries(cashData.entries);
+    setSummary({
+      openingBalance: cashData.openingBalance,
+      previousDaysNetCash: cashData.previousDaysNetCash,
+      todayCashInflow: cashData.todayCashInflow,
+      todayCashOutflow: cashData.todayCashOutflow,
+      expectedCash: cashData.expectedCash,
+      nonCashInflow: cashData.nonCashInflow,
+      nonCashOutflow: cashData.nonCashOutflow,
+    });
     setExistingCount(count);
     if (count) {
-      setCountedAmount(count.counted_amount);
+      setCountedInput(String(count.counted_amount));
       setNotes(count.notes);
     } else {
-      const exp = rows.reduce((s, r) => s + r.inflow - r.outflow, 0);
-      setCountedAmount(exp);
+      // Never auto-fill counted amount with expected — must be physically counted by user!
+      setCountedInput('');
       setNotes('');
     }
   };
@@ -409,17 +428,33 @@ function CashLedgerTab({
     void load();
   }, [refreshKey, date]);
 
-  const totalIn = entries.reduce((s, e) => s + e.inflow, 0);
-  const totalOut = entries.reduce((s, e) => s + e.outflow, 0);
-  const expected = totalIn - totalOut;
-  const variance = countedAmount - expected;
+  const hasCountedValue = countedInput.trim() !== '' && Number.isFinite(Number(countedInput));
+  const countedNumber = hasCountedValue ? Number(countedInput) : 0;
+  const variance = hasCountedValue ? Number((countedNumber - summary.expectedCash).toFixed(2)) : null;
 
   const handleSaveCount = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveCashCount({count_date: date, expected_amount: expected, counted_amount: countedAmount, notes});
-    onNotify('success', 'تم حفظ جرد الصندوق بنجاح.');
-    onDataChanged();
-    void load();
+    if (saving) return;
+    if (!hasCountedValue || countedNumber < 0) {
+      onNotify('error', 'الرجاء إدخال المبلغ المعدود فعلياً في الصندوق.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveCashCount({
+        count_date: date,
+        expected_amount: summary.expectedCash,
+        counted_amount: countedNumber,
+        notes,
+      });
+      onNotify('success', 'تم حفظ جرد الصندوق بنجاح.');
+      onDataChanged();
+      void load();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة أو تعذر حفظ الجرد.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -463,7 +498,9 @@ function CashLedgerTab({
               <tbody className="divide-y divide-[#EFE4F6]">
                 {entries.map((en) => (
                   <tr key={en.ref}>
-                    <td className="px-4 py-3 tabular-nums text-xs text-[#6E5A7F]">{en.ref}</td>
+                    <td className="px-4 py-3 tabular-nums text-xs text-[#6E5A7F]">
+                      <span dir="ltr">{en.ref}</span>
+                    </td>
                     <td className="px-4 py-3 font-semibold">{en.entry_type}</td>
                     <td className="px-4 py-3">{en.description}</td>
                     <td className="px-4 py-3 text-xs text-[#6E5A7F]">{en.method}</td>
@@ -483,13 +520,36 @@ function CashLedgerTab({
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border border-[#EBDDF4] bg-[#FFFDFE] p-5 space-y-2.5">
-          <h3 className="text-base font-bold text-[#1F0D30]">إجمالي اليوم</h3>
-          <LineItem label="الداخل" value={totalIn} tone="emerald" />
-          <LineItem label="الخارج" value={totalOut} tone="red" />
-          <div className="flex justify-between border-t border-[#EBDDF4] pt-2 text-sm font-extrabold">
-            <span>المفترض في الصندوق</span>
-            <span className="tabular-nums text-[#1F0D30]">{formatCurrencyFixed(expected)}</span>
+          <h3 className="text-base font-bold text-[#1F0D30]">ملخص الصندوق النقدي</h3>
+          <div className="flex justify-between text-sm text-[#422859]">
+            <span>الرصيد الافتتاحي للسنة</span>
+            <span className="tabular-nums font-bold text-[#4C0585]">{formatCurrencyFixed(summary.openingBalance)}</span>
           </div>
+          <div className="flex justify-between text-sm text-[#422859]">
+            <span>صافي النقد المرحّل من أيام سابقة</span>
+            <span className={`tabular-nums font-bold ${summary.previousDaysNetCash >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+              {formatCurrencyFixed(summary.previousDaysNetCash)}
+            </span>
+          </div>
+          <LineItem label="الداخل النقدي اليوم" value={summary.todayCashInflow} tone="emerald" />
+          <LineItem label="الخارج النقدي اليوم" value={summary.todayCashOutflow} tone="red" />
+          <div className="flex justify-between border-t border-[#EBDDF4] pt-2 text-sm font-extrabold">
+            <span>المفترض في الصندوق (نقدي فقط)</span>
+            <span className="tabular-nums text-[#1F0D30]">{formatCurrencyFixed(summary.expectedCash)}</span>
+          </div>
+          {(summary.nonCashInflow > 0 || summary.nonCashOutflow > 0) && (
+            <div className="mt-2 rounded-xl border border-[#EBDDF4] bg-[#FBF7FE] p-3 text-xs text-[#422859] space-y-1">
+              <div className="font-bold text-[#4C0585]">حركات غير نقدية اليوم (مستثناة من رصيد الصندوق)</div>
+              <div className="flex justify-between">
+                <span>تحويلات / بطاقات / شيكات داخلة</span>
+                <span className="tabular-nums font-bold text-emerald-700">{formatCurrencyFixed(summary.nonCashInflow)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>مدفوعات غير نقدية خارجة</span>
+                <span className="tabular-nums font-bold text-red-600">{formatCurrencyFixed(summary.nonCashOutflow)}</span>
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="rounded-2xl border border-[#EBDDF4] bg-[#FFFDFE] p-5">
@@ -500,25 +560,30 @@ function CashLedgerTab({
           <form onSubmit={handleSaveCount} className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className={labelClass}>النقد المعدود (د.ل)</label>
+                <label className={labelClass}>النقد المعدود فعلياً (د.ل) *</label>
                 <input
                   type="number"
+                  required
+                  min={0}
                   step="any"
                   className={`${inputClass} tabular-nums`}
-                  value={countedAmount}
-                  onChange={(e) => setCountedAmount(Number(e.target.value))}
+                  value={countedInput}
+                  onChange={(e) => setCountedInput(e.target.value)}
+                  placeholder="أدخل المبلغ بعد العد الفعلي"
                 />
               </div>
               <div>
                 <label className={labelClass}>الفرق (العجز / الزيادة)</label>
                 <div
                   className={`rounded-lg border px-3 py-2 text-sm font-bold tabular-nums ${
-                    variance === 0
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                      : 'border-amber-300 bg-amber-50 text-amber-900'
+                    variance === null
+                      ? 'border-[#EBDDF4] bg-[#FBF7FE] text-[#6E5A7F]'
+                      : variance === 0
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-amber-300 bg-amber-50 text-amber-900'
                   }`}
                 >
-                  {formatCurrencyFixed(variance)}
+                  {variance === null ? '-' : formatCurrencyFixed(variance)}
                 </div>
               </div>
             </div>
@@ -531,9 +596,9 @@ function CashLedgerTab({
                 placeholder="ملاحظات الجرد اليومي..."
               />
             </div>
-            <button type="submit" className={primaryBtnClass}>
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
               <Check className="h-4 w-4" />
-              حفظ الجرد
+              {saving ? 'جاري الحفظ...' : 'حفظ الجرد'}
             </button>
           </form>
         </section>
@@ -548,13 +613,13 @@ function CashLedgerTab({
       >
         <ReportKpiGrid
           items={[
-            {label: 'الداخل', value: formatCurrencyFixed(totalIn), tone: 'emerald'},
-            {label: 'الخارج', value: formatCurrencyFixed(totalOut), tone: 'red'},
-            {label: 'المفترض بالصندوق', value: formatCurrencyFixed(expected), tone: 'purple'},
-            {label: 'المعدود / الفرق', value: `${formatCurrencyFixed(countedAmount)} / ${formatCurrencyFixed(variance)}`, tone: variance === 0 ? 'emerald' : 'amber'},
+            {label: 'الرصيد الافتتاحي + المرحّل', value: formatCurrencyFixed(summary.openingBalance + summary.previousDaysNetCash), tone: 'purple'},
+            {label: 'الداخل النقدي', value: formatCurrencyFixed(summary.todayCashInflow), tone: 'emerald'},
+            {label: 'الخارج النقدي', value: formatCurrencyFixed(summary.todayCashOutflow), tone: 'red'},
+            {label: 'المفترض بالصندوق', value: formatCurrencyFixed(summary.expectedCash), tone: 'amber'},
           ]}
         />
-        <ReportCardSection title={`حركات الصندوق ليوم ${date}`}>
+        <ReportCardSection title={`حركات اليوم ${date}`}>
           <ReportDataTable
             headers={['المرجع', 'النوع', 'البيان', 'الطريقة', 'داخل (د.ل)', 'خارج (د.ل)']}
             rows={entries.map((en) => [
@@ -586,6 +651,7 @@ function DiscountsTab({
   const [students, setStudents] = useState<Student[]>([]);
   const [discounts, setDiscounts] = useState<Discount[]>([]);
   const [form, setForm] = useState({student_id: 0, amount: 0, reason: '', discount_date: getTodayISO()});
+  const [saving, setSaving] = useState(false);
 
   const load = async () => {
     const [st, d] = await Promise.all([getStudents(), getDiscounts()]);
@@ -604,18 +670,22 @@ function DiscountsTab({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!form.student_id || form.amount <= 0 || !form.reason.trim()) {
       onNotify('error', 'الرجاء اختيار الطالب وإدخال قيمة الخصم والسبب.');
       return;
     }
+    setSaving(true);
     try {
       await saveDiscount(form);
       setForm((prev) => ({...prev, amount: 0, reason: ''}));
-      onNotify('success', 'تم تسجيل الخصم في سجل التدقيق بنجاح.');
+      onNotify('success', 'تم تسجيل الخصم وتوزيعه على الأقساط غير المدفوعة بنجاح.');
       onDataChanged();
       void load();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة.');
+      onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة أو تعذر تسجيل الخصم.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -624,7 +694,7 @@ function DiscountsTab({
       <section className="rounded-2xl border border-[#EBDDF4] bg-[#FFFDFE] p-5">
         <h3 className="mb-1 text-base font-bold text-[#1F0D30]">منح خصم</h3>
         <p className="mb-4 text-xs text-[#6E5A7F]">
-          تُسجَّل الخصومات كقيود تدقيق مستقلة دون تعديل الرسوم الأساسية للطالب بصمت.
+          تُسجَّل الخصومات كقيود تدقيق مستقلة وتُوزع تلقائياً على الأقساط غير المدفوعة للطالب.
         </p>
         <form onSubmit={handleSave} className="grid grid-cols-1 gap-3 md:grid-cols-4 items-end">
           <div>
@@ -646,7 +716,8 @@ function DiscountsTab({
             <input
               type="number"
               required
-              min={1}
+              min={0.01}
+              step="any"
               className={`${inputClass} tabular-nums`}
               value={form.amount || ''}
               onChange={(e) => setForm({...form, amount: Number(e.target.value)})}
@@ -662,8 +733,8 @@ function DiscountsTab({
               placeholder="مثال: خصم إخوة / تفوق"
             />
           </div>
-          <button type="submit" className={primaryBtnClass}>
-            تسجيل الخصم
+          <button type="submit" className={primaryBtnClass} disabled={saving}>
+            {saving ? 'جاري التسجيل...' : 'تسجيل الخصم'}
           </button>
         </form>
       </section>
@@ -701,14 +772,16 @@ function DiscountsTab({
                       {formatCurrencyFixed(d.amount)}
                     </td>
                     <td className="px-4 py-3">{d.reason}</td>
-                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">{d.discount_date}</td>
+                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">
+                      <span dir="ltr">{d.discount_date}</span>
+                    </td>
                     <td className="px-4 py-3 text-center">
                       <button
                         type="button"
                         onClick={async () => {
                           try {
                             await deleteDiscount(d.id);
-                            onNotify('success', 'تم حذف الخصم.');
+                            onNotify('success', 'تم حذف الخصم وإعادة توزيعه على الأقساط.');
                             onDataChanged();
                             void load();
                           } catch (err) {
@@ -744,6 +817,8 @@ function SettingsTab({
   const [selectedYearId, setSelectedYearId] = useState<number>(0);
   const [openingBalance, setOpeningBalance] = useState<number>(0);
   const [lockedUntil, setLockedUntil] = useState<string>('');
+  const [savingOpening, setSavingOpening] = useState(false);
+  const [savingLock, setSavingLock] = useState(false);
 
   const loadSettings = async (yId?: number) => {
     const yrs = await getAcademicYears();
@@ -761,16 +836,32 @@ function SettingsTab({
 
   const handleSaveOpening = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveFinancialSettings({academic_year_id: selectedYearId, opening_balance: openingBalance});
-    onNotify('success', 'تم حفظ الرصيد الافتتاحي للسنة.');
-    onDataChanged();
+    if (savingOpening) return;
+    setSavingOpening(true);
+    try {
+      await saveFinancialSettings({academic_year_id: selectedYearId, opening_balance: openingBalance});
+      onNotify('success', 'تم حفظ الرصيد الافتتاحي للسنة.');
+      onDataChanged();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ الرصيد الافتتاحي.');
+    } finally {
+      setSavingOpening(false);
+    }
   };
 
   const handleSaveLock = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveFinancialSettings({academic_year_id: selectedYearId, locked_until_date: lockedUntil});
-    onNotify('success', lockedUntil ? `تم إقفال الفترة المالية حتى ${lockedUntil}.` : 'تم إلغاء قفل الفترة المالية.');
-    onDataChanged();
+    if (savingLock) return;
+    setSavingLock(true);
+    try {
+      await saveFinancialSettings({academic_year_id: selectedYearId, locked_until_date: lockedUntil});
+      onNotify('success', lockedUntil ? `تم إقفال الفترة المالية حتى ${lockedUntil} (يشمل جميع السنوات).` : 'تم إلغاء قفل الفترة المالية.');
+      onDataChanged();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ إعداد القفل.');
+    } finally {
+      setSavingLock(false);
+    }
   };
 
   return (
@@ -805,9 +896,9 @@ function SettingsTab({
               onChange={(e) => setOpeningBalance(Number(e.target.value))}
             />
           </div>
-          <button type="submit" className={primaryBtnClass}>
+          <button type="submit" className={primaryBtnClass} disabled={savingOpening}>
             <Check className="h-4 w-4" />
-            حفظ
+            {savingOpening ? 'جاري الحفظ...' : 'حفظ'}
           </button>
         </form>
       </section>
@@ -818,7 +909,7 @@ function SettingsTab({
           <h3 className="text-base font-bold text-[#1F0D30]">إقفال الفترة</h3>
         </div>
         <p className="mt-1 mb-4 text-xs text-[#6E5A7F]">
-          لن يُسمح بتعديل أو حذف أو تسجيل أي قيود مالية (تحصيل، مصاريف، رواتب، خصومات) في تاريخ يساوي أو يسبق تاريخ الإقفال.
+          لن يُسمح بتعديل أو حذف أو تسجيل أي قيود مالية (تحصيل، مصاريف، رواتب، خصومات، جرد صندوق، حصص معلمين) في تاريخ يساوي أو يسبق تاريخ الإقفال عبر جميع السنوات.
         </p>
         <form onSubmit={handleSaveLock} className="space-y-4">
           <div>
@@ -836,16 +927,25 @@ function SettingsTab({
             {lockedUntil ? `الفترة مقفلة حالياً حتى ${lockedUntil}` : 'الفترة مفتوحة — لا يوجد قفل نشط حالياً'}
           </div>
           <div className="flex items-center gap-2">
-            <button type="submit" className={primaryBtnClass}>
-              حفظ الإقفال
+            <button type="submit" className={primaryBtnClass} disabled={savingLock}>
+              {savingLock ? 'جاري الحفظ...' : 'حفظ الإقفال'}
             </button>
             {lockedUntil && (
               <button
                 type="button"
+                disabled={savingLock}
                 onClick={async () => {
-                  setLockedUntil('');
-                  await saveFinancialSettings({academic_year_id: selectedYearId, locked_until_date: ''});
-                  onNotify('success', 'تم فتح الفترة المالية.');
+                  setSavingLock(true);
+                  try {
+                    setLockedUntil('');
+                    await saveFinancialSettings({academic_year_id: selectedYearId, locked_until_date: ''});
+                    onNotify('success', 'تم فتح الفترة المالية.');
+                    onDataChanged();
+                  } catch (err) {
+                    onNotify('error', err instanceof Error ? err.message : 'تعذر إلغاء القفل.');
+                  } finally {
+                    setSavingLock(false);
+                  }
                 }}
                 className={secondaryBtnClass}
               >

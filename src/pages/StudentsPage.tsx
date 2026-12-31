@@ -49,11 +49,13 @@ export function StudentsPage({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
+  const [archiveSuggestion, setArchiveSuggestion] = useState<{student: Student; message: string} | null>(null);
   const [invoiceStudentId, setInvoiceStudentId] = useState<number | null>(null);
   const [editing, setEditing] = useState<Student | null>(null);
   const [healthOpen, setHealthOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [documentsChecked, setDocumentsChecked] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
 
   const [form, setForm] = useState({
     full_name: '',
@@ -158,6 +160,7 @@ export function StudentsPage({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!form.full_name.trim()) {
       onNotify('error', 'الرجاء إدخال الاسم الرباعي للطالب.');
       return;
@@ -166,6 +169,7 @@ export function StudentsPage({
       onNotify('error', 'الرجاء إعداد السنة الدراسية والصفوف والشعب أولاً من الإعداد الدراسي.');
       return;
     }
+    setSaving(true);
     try {
       await saveStudent({
         id: editing?.id,
@@ -180,6 +184,8 @@ export function StudentsPage({
       void load();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'حدث خطأ أثناء الحفظ.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -326,10 +332,14 @@ export function StudentsPage({
                           type="button"
                           title={st.is_archived ? 'استعادة من الأرشيف' : 'أرشفة'}
                           onClick={async () => {
-                            await toggleStudentArchive(st.id, !st.is_archived);
-                            onNotify('success', st.is_archived ? 'تمت استعادة الطالب.' : 'تم نقل الطالب للأرشيف.');
-                            onDataChanged();
-                            void load();
+                            try {
+                              await toggleStudentArchive(st.id, !st.is_archived);
+                              onNotify('success', st.is_archived ? 'تمت استعادة الطالب.' : 'تم نقل الطالب للأرشيف.');
+                              onDataChanged();
+                              void load();
+                            } catch (err) {
+                              onNotify('error', err instanceof Error ? err.message : 'تعذر تحديث حالة الأرشفة.');
+                            }
                           }}
                           className="rounded-lg p-1.5 text-[#6E5A7F] transition hover:bg-amber-50 hover:text-amber-700 cursor-pointer"
                         >
@@ -611,12 +621,12 @@ export function StudentsPage({
           </div>
 
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
               <Check className="h-4 w-4" />
-              حفظ الطالب
+              {saving ? 'جاري الحفظ...' : 'حفظ الطالب'}
             </button>
           </div>
         </form>
@@ -625,15 +635,47 @@ export function StudentsPage({
       <ConfirmModal
         open={Boolean(deleteTarget)}
         title="حذف سجل الطالب"
-        message={`هل أنت متأكد من حذف الطالب "${deleteTarget?.full_name}"؟ سيؤدي ذلك إلى حذف الأقساط وسجل الحضور والدرجات المرتبطة به.`}
+        message={`هل أنت متأكد من حذف الطالب "${deleteTarget?.full_name}"؟ سيُرفض الحذف تلقائياً إذا كانت هناك دفعات أو سجلات مالية مرتبطة.`}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={async () => {
           if (!deleteTarget) return;
-          await deleteStudent(deleteTarget.id);
-          setDeleteTarget(null);
-          onNotify('success', 'تم حذف سجل الطالب.');
-          onDataChanged();
-          void load();
+          const target = deleteTarget;
+          try {
+            await deleteStudent(target.id);
+            setDeleteTarget(null);
+            onNotify('success', 'تم حذف سجل الطالب.');
+            onDataChanged();
+            void load();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'تعذر حذف الطالب.';
+            setDeleteTarget(null);
+            if (!target.is_archived) {
+              setArchiveSuggestion({student: target, message: msg});
+            } else {
+              onNotify('error', msg);
+            }
+          }
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(archiveSuggestion)}
+        title="لا يمكن حذف الطالب — هل تريد أرشفته؟"
+        message={`${archiveSuggestion?.message ?? ''} هل ترغب في نقل الطالب "${archiveSuggestion?.student.full_name}" إلى الأرشيف بدلاً من الحذف للحفاظ على السجلات المالية؟`}
+        confirmLabel="نعم، نقل للأرشيف"
+        onCancel={() => setArchiveSuggestion(null)}
+        onConfirm={async () => {
+          if (!archiveSuggestion) return;
+          try {
+            await toggleStudentArchive(archiveSuggestion.student.id, true);
+            setArchiveSuggestion(null);
+            onNotify('success', 'تم نقل الطالب إلى الأرشيف بأمان.');
+            onDataChanged();
+            void load();
+          } catch (err) {
+            setArchiveSuggestion(null);
+            onNotify('error', err instanceof Error ? err.message : 'تعذر أرشفة الطالب.');
+          }
         }}
       />
       <TuitionInvoiceModal

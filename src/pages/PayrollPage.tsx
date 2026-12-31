@@ -4,15 +4,17 @@ import {
   deletePayrollPayment,
   getPayrollPayments,
   getStaff,
+  getSuggestedPayrollAmount,
   getTeachers,
   savePayrollPayment,
 } from '../db/repository';
-import type {PayrollPayment, StaffMember, Teacher} from '../types';
+import type {PaymentMethodType, PayrollPayment, StaffMember, Teacher} from '../types';
 import {
   DISBURSEMENT_TYPES,
   formatCurrencyFixed,
   getCurrentMonthISO,
   getTodayISO,
+  PAYMENT_METHODS,
 } from '../utils/format';
 import {
   ConfirmModal,
@@ -49,6 +51,8 @@ export function PayrollPage({
   const [deleteTarget, setDeleteTarget] = useState<PayrollPayment | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<PayrollPayment | null>(null);
+  const [suggestedNote, setSuggestedNote] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const [form, setForm] = useState({
     person_type: 'teacher' as 'teacher' | 'staff',
@@ -56,6 +60,7 @@ export function PayrollPage({
     person_name: '',
     disbursement_type: 'راتب شهري',
     payroll_month: getCurrentMonthISO(),
+    payment_method: 'نقدي' as PaymentMethodType,
     paid_at: getTodayISO(),
     amount: 0,
     notes: '',
@@ -78,69 +83,91 @@ export function PayrollPage({
 
   const totalDisbursed = payments.reduce((sum, p) => sum + p.amount, 0);
 
+  const applySuggestion = async (
+    personType: 'teacher' | 'staff',
+    personId: number,
+    month: string,
+    updateAmount: boolean
+  ) => {
+    if (!personId) {
+      setSuggestedNote('');
+      return;
+    }
+    try {
+      const suggestion = await getSuggestedPayrollAmount(personType, personId, month);
+      setSuggestedNote(suggestion.note);
+      if (updateAmount) {
+        setForm((prev) => ({...prev, amount: suggestion.amount}));
+      }
+    } catch {
+      setSuggestedNote('');
+    }
+  };
+
   const openCreate = () => {
     const first = teachers[0];
+    const month = getCurrentMonthISO();
     setEditing(null);
+    setSuggestedNote('');
     setForm({
       person_type: 'teacher',
       person_id: first?.id ?? 0,
       person_name: first?.full_name ?? '',
       disbursement_type: 'راتب شهري',
-      payroll_month: getCurrentMonthISO(),
+      payroll_month: month,
+      payment_method: 'نقدي',
       paid_at: getTodayISO(),
       amount: first?.base_salary ?? 0,
       notes: '',
     });
     setModalOpen(true);
+    if (first) {
+      void applySuggestion('teacher', first.id, month, true);
+    }
   };
 
   const openEdit = (p: PayrollPayment) => {
     setEditing(p);
+    setSuggestedNote('');
     setForm({
       person_type: p.person_type,
       person_id: p.person_id,
       person_name: p.person_name,
       disbursement_type: p.disbursement_type,
       payroll_month: p.payroll_month,
+      payment_method: (p.payment_method || 'نقدي') as PaymentMethodType,
       paid_at: p.paid_at,
       amount: p.amount,
       notes: p.notes,
     });
     setModalOpen(true);
+    void applySuggestion(p.person_type, p.person_id, p.payroll_month, false);
   };
 
   const handlePersonChange = (personId: number, type: 'teacher' | 'staff') => {
-    if (type === 'teacher') {
-      const tc = teachers.find((t) => t.id === personId);
-      setForm((prev) => ({
-        ...prev,
-        person_type: type,
-        person_id: personId,
-        person_name: tc?.full_name ?? '',
-        amount: tc?.base_salary ?? prev.amount,
-      }));
-    } else {
-      const st = staff.find((s) => s.id === personId);
-      setForm((prev) => ({
-        ...prev,
-        person_type: type,
-        person_id: personId,
-        person_name: st?.full_name ?? '',
-        amount: st?.base_salary ?? prev.amount,
-      }));
-    }
+    const list = type === 'teacher' ? teachers : staff;
+    const found = list.find((item) => item.id === personId);
+    setForm((prev) => ({
+      ...prev,
+      person_type: type,
+      person_id: personId,
+      person_name: found?.full_name ?? '',
+    }));
+    void applySuggestion(type, personId, form.payroll_month, form.disbursement_type === 'راتب شهري');
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!form.person_id) {
       onNotify('error', 'الرجاء اختيار معلم أو موظف مسجل.');
       return;
     }
     if (form.amount <= 0) {
-      onNotify('error', 'الرجاء إدخال مبلغ صحيح.');
+      onNotify('error', 'الرجاء إدخال مبلغ صحيح أكبر من صفر.');
       return;
     }
+    setSaving(true);
     try {
       await savePayrollPayment({id: editing?.id, ...form});
       setModalOpen(false);
@@ -148,7 +175,9 @@ export function PayrollPage({
       onDataChanged();
       void load();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة.');
+      onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة أو تعذر الحفظ.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -196,6 +225,7 @@ export function PayrollPage({
                   <th className="px-4 py-3">الاسم</th>
                   <th className="px-4 py-3">الفئة</th>
                   <th className="px-4 py-3">النوع</th>
+                  <th className="px-4 py-3">طريقة الدفع</th>
                   <th className="px-4 py-3">الشهر</th>
                   <th className="px-4 py-3">المبلغ</th>
                   <th className="px-4 py-3">تاريخ الصرف</th>
@@ -218,11 +248,18 @@ export function PayrollPage({
                       </span>
                     </td>
                     <td className="px-4 py-3 text-[#422859]">{p.disbursement_type}</td>
-                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">{p.payroll_month}</td>
+                    <td className="px-4 py-3 text-xs font-semibold text-[#6E5A7F]">
+                      {p.payment_method || 'نقدي'}
+                    </td>
+                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">
+                      <span dir="ltr">{p.payroll_month}</span>
+                    </td>
                     <td className="px-4 py-3 font-bold tabular-nums text-[#1F0D30]">
                       {formatCurrencyFixed(p.amount)}
                     </td>
-                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">{p.paid_at}</td>
+                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">
+                      <span dir="ltr">{p.paid_at}</span>
+                    </td>
                     <td className="no-print px-4 py-3">
                       <div className="flex items-center justify-center gap-1">
                         <button
@@ -268,7 +305,12 @@ export function PayrollPage({
                 onChange={(e) => {
                   const nextType = e.target.value as 'teacher' | 'staff';
                   const list = nextType === 'teacher' ? teachers : staff;
-                  if (list[0]) handlePersonChange(list[0].id, nextType);
+                  if (list[0]) {
+                    handlePersonChange(list[0].id, nextType);
+                  } else {
+                    setSuggestedNote('');
+                    setForm((prev) => ({...prev, person_type: nextType, person_id: 0, person_name: '', amount: 0}));
+                  }
                 }}
               >
                 <option value="teacher">معلم</option>
@@ -282,6 +324,7 @@ export function PayrollPage({
                 value={form.person_id}
                 onChange={(e) => handlePersonChange(Number(e.target.value), form.person_type)}
               >
+                <option value={0}>-- اختر --</option>
                 {(form.person_type === 'teacher' ? teachers : staff).map((person) => (
                   <option key={person.id} value={person.id}>
                     {person.full_name}
@@ -304,6 +347,20 @@ export function PayrollPage({
               </select>
             </div>
             <div>
+              <label className={labelClass}>طريقة الدفع *</label>
+              <select
+                className={inputClass}
+                value={form.payment_method}
+                onChange={(e) => setForm({...form, payment_method: e.target.value as PaymentMethodType})}
+              >
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label className={labelClass}>الشهر *</label>
               <div dir="ltr">
                 <input
@@ -311,7 +368,18 @@ export function PayrollPage({
                   required
                   className={`${inputClass} text-left tabular-nums`}
                   value={form.payroll_month}
-                  onChange={(e) => setForm({...form, payroll_month: e.target.value})}
+                  onChange={(e) => {
+                    const nextMonth = e.target.value;
+                    setForm((prev) => ({...prev, payroll_month: nextMonth}));
+                    if (form.person_id) {
+                      void applySuggestion(
+                        form.person_type,
+                        form.person_id,
+                        nextMonth,
+                        !editing && form.disbursement_type === 'راتب شهري'
+                      );
+                    }
+                  }}
                 />
               </div>
             </div>
@@ -327,18 +395,25 @@ export function PayrollPage({
                 />
               </div>
             </div>
-            <div>
-              <label className={labelClass}>المبلغ (د.ل) *</label>
-              <input
-                type="number"
-                required
-                min={1}
-                step="any"
-                className={`${inputClass} tabular-nums`}
-                value={form.amount}
-                onChange={(e) => setForm({...form, amount: Number(e.target.value)})}
-              />
+          </div>
+          <div>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold text-[#422859]">المبلغ (د.ل) *</label>
+              {suggestedNote && (
+                <span className="rounded-md bg-[#F3E7FA] px-2 py-0.5 text-[11px] font-bold text-[#4C0585]">
+                  {suggestedNote}
+                </span>
+              )}
             </div>
+            <input
+              type="number"
+              required
+              min={0.01}
+              step="any"
+              className={`${inputClass} tabular-nums`}
+              value={form.amount || ''}
+              onChange={(e) => setForm({...form, amount: Number(e.target.value)})}
+            />
           </div>
           <div>
             <label className={labelClass}>ملاحظات</label>
@@ -349,12 +424,12 @@ export function PayrollPage({
             />
           </div>
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
               <Check className="h-4 w-4" />
-              حفظ
+              {saving ? 'جاري الحفظ...' : 'حفظ'}
             </button>
           </div>
         </form>
@@ -394,18 +469,19 @@ export function PayrollPage({
         />
         <ReportCardSection title="سجل الرواتب">
           <ReportDataTable
-            headers={['الاسم', 'الفئة', 'النوع', 'الشهر', 'المبلغ (د.ل)', 'تاريخ الصرف', 'ملاحظات']}
+            headers={['الاسم', 'الفئة', 'النوع', 'طريقة الدفع', 'الشهر', 'المبلغ (د.ل)', 'تاريخ الصرف', 'ملاحظات']}
             rows={payments.map((p) => [
               p.person_name,
               p.person_type === 'teacher' ? 'معلم' : 'موظف',
               p.disbursement_type,
+              p.payment_method || 'نقدي',
               p.payroll_month,
               formatCurrencyFixed(p.amount),
               p.paid_at,
               p.notes || '-',
             ])}
-            ltrColumns={[3, 5]}
-            centerColumns={[1, 3, 5]}
+            ltrColumns={[4, 6]}
+            centerColumns={[1, 3, 4, 6]}
           />
         </ReportCardSection>
       </PrintPreviewModal>
@@ -428,6 +504,7 @@ export function PayrollPage({
                 ['اسم المستفيد', printVoucher.person_name],
                 ['الفئة', printVoucher.person_type === 'teacher' ? 'معلم' : 'موظف'],
                 ['نوع الصرف', printVoucher.disbursement_type],
+                ['طريقة الدفع', printVoucher.payment_method || 'نقدي'],
                 ['الشهر', printVoucher.payroll_month],
                 ['المبلغ المصروف', formatCurrencyFixed(printVoucher.amount)],
                 ['تاريخ الصرف', printVoucher.paid_at],

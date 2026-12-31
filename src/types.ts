@@ -227,6 +227,7 @@ export interface Expense {
   id: number;
   category: string;
   amount: number;
+  payment_method: PaymentMethodType;
   expense_date: string;
   description: string;
   notes: string;
@@ -301,6 +302,7 @@ export interface ServiceSubscriber {
   month_charged?: number;
   month_paid?: number;
   month_remaining?: number;
+  status?: 'نشط' | 'ملغي';
 }
 
 export interface PayrollPayment {
@@ -311,6 +313,7 @@ export interface PayrollPayment {
   disbursement_type: string;
   payroll_month: string;
   amount: number;
+  payment_method: PaymentMethodType;
   paid_at: string;
   notes: string;
   created_by: string;
@@ -355,6 +358,10 @@ export interface DashboardStats {
   totalExpenses: number;
   totalPayroll: number;
   netFinancialPosition: number;
+  totalServicesCollected?: number;
+  totalServicesRemaining?: number;
+  totalDiscounts?: number;
+  totalPreviousDebt?: number;
   gradeCollections: Array<{
     grade_id: number;
     grade_name: string;
@@ -549,11 +556,40 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
+export interface StudentBalanceBreakdown {
+  academicYearId: number;
+  totalFees: number;
+  totalDiscounts: number;
+  totalDue: number;
+  totalPaid: number;
+  remaining: number;
+  previousYearsDebt: number;
+  grandTotalRemaining: number;
+  percentage: number;
+}
+
+export interface StudentEnrollment {
+  id: number;
+  student_id: number;
+  academic_year_id: number;
+  academic_year_name?: string;
+  grade_id: number;
+  grade_name?: string;
+  section_id: number;
+  section_name?: string;
+  total_fees: number;
+  status: string;
+  created_at: string;
+}
+
 export interface StudentProfileSummary {
+  totalFees?: number;
   totalDue: number;
   totalPaid: number;
   totalDiscounts: number;
   remaining: number;
+  previousYearsDebt?: number;
+  grandTotalRemaining?: number;
   percentage: number;
 }
 
@@ -561,7 +597,10 @@ export interface StudentProfileData {
   student: Student;
   academicYearName: string;
   installments: Installment[];
+  previousInstallments?: Installment[];
   payments: InstallmentPayment[];
+  discounts?: Discount[];
+  enrollments?: StudentEnrollment[];
   grades: GradeEntry[];
   attendance: AttendanceRecord[];
   deliveredDocs: string[];
@@ -603,6 +642,7 @@ export interface TuitionInvoiceData {
   totalDue: number;
   totalPaid: number;
   totalDiscounts: number;
+  previousYearsDebt?: number;
   remaining: number;
   latestPaymentMethod: InvoicePaymentMethodOption | null;
   schoolSettings: SchoolSettings;

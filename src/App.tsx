@@ -1,38 +1,39 @@
-import {useEffect, useState} from 'react';
-import {GraduationCap} from 'lucide-react';
+import {lazy, Suspense, useEffect, useState} from 'react';
+import {AlertTriangle, GraduationCap, RefreshCw} from 'lucide-react';
 import {BackupSyncModal} from './components/BackupSyncModal';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {QuickSearchModal} from './components/QuickSearchModal';
 import {Sidebar} from './components/Sidebar';
 import {TopBar} from './components/TopBar';
 import {ToastBanner} from './components/ui';
-import {getDB} from './db/client';
-import {AcademicYearsPage} from './pages/AcademicYearsPage';
-import {AttendancePage} from './pages/AttendancePage';
-import {DashboardPage} from './pages/DashboardPage';
-import {AuditLogPage} from './pages/admin/AuditLogPage';
-import {EmployeesPage} from './pages/admin/EmployeesPage';
-import {ReportsPage} from './pages/admin/ReportsPage';
-import {StaffAttendancePage} from './pages/admin/StaffAttendancePage';
-import {UsersPage} from './pages/admin/UsersPage';
-import {ExpensesPage} from './pages/ExpensesPage';
-import {FeesPage} from './pages/FeesPage';
-import {FinancialCenterPage} from './pages/FinancialCenterPage';
-import {GradesExamsPage} from './pages/GradesExamsPage';
-import {GradesSectionsPage} from './pages/GradesSectionsPage';
-import {InstallmentsPage} from './pages/InstallmentsPage';
-import {PayrollPage} from './pages/PayrollPage';
-import {PromotionPage} from './pages/PromotionPage';
-import {ServicesPage} from './pages/ServicesPage';
-import {StartOfYearPage} from './pages/StartOfYearPage';
-import {StudentsPage} from './pages/StudentsPage';
-import {StudentProfilePage} from './pages/students/StudentProfilePage';
-import {SubjectsPage} from './pages/SubjectsPage';
-import {TeachersPage} from './pages/TeachersPage';
-import {TeacherSessionsPage} from './pages/TeacherSessionsPage';
-import {TimetablePage} from './pages/TimetablePage';
-import {WhatsAppPage} from './pages/WhatsAppPage';
+import {getDB, onPersistenceError, onTabConflict} from './db/client';
 import type {RouteId} from './types';
+
+const AcademicYearsPage = lazy(() => import('./pages/AcademicYearsPage').then((m) => ({default: m.AcademicYearsPage})));
+const AttendancePage = lazy(() => import('./pages/AttendancePage').then((m) => ({default: m.AttendancePage})));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({default: m.DashboardPage})));
+const AuditLogPage = lazy(() => import('./pages/admin/AuditLogPage').then((m) => ({default: m.AuditLogPage})));
+const EmployeesPage = lazy(() => import('./pages/admin/EmployeesPage').then((m) => ({default: m.EmployeesPage})));
+const ReportsPage = lazy(() => import('./pages/admin/ReportsPage').then((m) => ({default: m.ReportsPage})));
+const StaffAttendancePage = lazy(() => import('./pages/admin/StaffAttendancePage').then((m) => ({default: m.StaffAttendancePage})));
+const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({default: m.UsersPage})));
+const ExpensesPage = lazy(() => import('./pages/ExpensesPage').then((m) => ({default: m.ExpensesPage})));
+const FeesPage = lazy(() => import('./pages/FeesPage').then((m) => ({default: m.FeesPage})));
+const FinancialCenterPage = lazy(() => import('./pages/FinancialCenterPage').then((m) => ({default: m.FinancialCenterPage})));
+const GradesExamsPage = lazy(() => import('./pages/GradesExamsPage').then((m) => ({default: m.GradesExamsPage})));
+const GradesSectionsPage = lazy(() => import('./pages/GradesSectionsPage').then((m) => ({default: m.GradesSectionsPage})));
+const InstallmentsPage = lazy(() => import('./pages/InstallmentsPage').then((m) => ({default: m.InstallmentsPage})));
+const PayrollPage = lazy(() => import('./pages/PayrollPage').then((m) => ({default: m.PayrollPage})));
+const PromotionPage = lazy(() => import('./pages/PromotionPage').then((m) => ({default: m.PromotionPage})));
+const ServicesPage = lazy(() => import('./pages/ServicesPage').then((m) => ({default: m.ServicesPage})));
+const StartOfYearPage = lazy(() => import('./pages/StartOfYearPage').then((m) => ({default: m.StartOfYearPage})));
+const StudentsPage = lazy(() => import('./pages/StudentsPage').then((m) => ({default: m.StudentsPage})));
+const StudentProfilePage = lazy(() => import('./pages/students/StudentProfilePage').then((m) => ({default: m.StudentProfilePage})));
+const SubjectsPage = lazy(() => import('./pages/SubjectsPage').then((m) => ({default: m.SubjectsPage})));
+const TeachersPage = lazy(() => import('./pages/TeachersPage').then((m) => ({default: m.TeachersPage})));
+const TeacherSessionsPage = lazy(() => import('./pages/TeacherSessionsPage').then((m) => ({default: m.TeacherSessionsPage})));
+const TimetablePage = lazy(() => import('./pages/TimetablePage').then((m) => ({default: m.TimetablePage})));
+const WhatsAppPage = lazy(() => import('./pages/WhatsAppPage').then((m) => ({default: m.WhatsAppPage})));
 
 const ROUTE_META: Record<RouteId, {title: string; subtitle: string}> = {
   dashboard: {title: 'لوحة التحكم', subtitle: 'نظرة مالية وإدارية شاملة'},
@@ -64,6 +65,7 @@ const ROUTE_META: Record<RouteId, {title: string; subtitle: string}> = {
 export default function App() {
   const [dbReady, setDbReady] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
+  const [tabConflictMessage, setTabConflictMessage] = useState<string | null>(null);
   const [route, setRoute] = useState<RouteId>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -77,12 +79,23 @@ export default function App() {
   const [toast, setToast] = useState<{type: 'success' | 'error'; message: string} | null>(null);
 
   useEffect(() => {
+    const offError = onPersistenceError((message) => {
+      setToast({type: 'error', message});
+    });
+    const offConflict = onTabConflict((message) => {
+      setTabConflictMessage(message);
+      setToast({type: 'error', message});
+    });
     getDB()
       .then(() => setDbReady(true))
       .catch((err) => {
         console.error(err);
         setDbError(err instanceof Error ? err.message : 'تعذر تشغيل قاعدة البيانات المحلية SQLite.');
       });
+    return () => {
+      offError();
+      offConflict();
+    };
   }, []);
 
   useEffect(() => {
@@ -185,7 +198,31 @@ export default function App() {
           refreshing={refreshing}
         />
 
+        {tabConflictMessage && (
+          <div className="no-print mx-4 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-900 lg:mx-6">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>{tabConflictMessage}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-amber-700 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              تحديث الصفحة
+            </button>
+          </div>
+        )}
+
         <main className="print-expand flex-1 p-4 lg:p-6">
+          <Suspense
+            fallback={
+              <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-[#EBDDF4] bg-[#FFFDFE] text-xs font-bold text-[#6E5A7F]">
+                جاري تحميل الصفحة...
+              </div>
+            }
+          >
           {route === 'dashboard' && <DashboardPage refreshKey={refreshKey} onNavigate={navigate} />}
           {route === 'students' && selectedStudentId === null && (
             <StudentsPage
@@ -347,6 +384,7 @@ export default function App() {
             />
           )}
           {route === 'admin_audit' && <AuditLogPage refreshKey={refreshKey} />}
+          </Suspense>
         </main>
       </div>
 

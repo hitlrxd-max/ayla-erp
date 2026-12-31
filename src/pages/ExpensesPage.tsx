@@ -1,8 +1,8 @@
 import {useEffect, useState} from 'react';
 import {Check, Pencil, Plus, Printer, Receipt, Trash2} from 'lucide-react';
 import {deleteExpense, getExpenses, saveExpense} from '../db/repository';
-import type {Expense} from '../types';
-import {EXPENSE_CATEGORIES, formatCurrencyFixed, getTodayISO} from '../utils/format';
+import type {Expense, PaymentMethodType} from '../types';
+import {EXPENSE_CATEGORIES, formatCurrencyFixed, getTodayISO, PAYMENT_METHODS} from '../utils/format';
 import {
   ConfirmModal,
   EmptyState,
@@ -35,10 +35,12 @@ export function ExpensesPage({
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<Expense | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const [form, setForm] = useState({
     category: 'إيجار',
     amount: 0,
+    payment_method: 'نقدي' as PaymentMethodType,
     expense_date: getTodayISO(),
     description: '',
     notes: '',
@@ -54,7 +56,14 @@ export function ExpensesPage({
 
   const openCreate = () => {
     setEditing(null);
-    setForm({category: 'إيجار', amount: 0, expense_date: getTodayISO(), description: '', notes: ''});
+    setForm({
+      category: 'إيجار',
+      amount: 0,
+      payment_method: 'نقدي',
+      expense_date: getTodayISO(),
+      description: '',
+      notes: '',
+    });
     setModalOpen(true);
   };
 
@@ -63,6 +72,7 @@ export function ExpensesPage({
     setForm({
       category: ex.category,
       amount: ex.amount,
+      payment_method: (ex.payment_method || 'نقدي') as PaymentMethodType,
       expense_date: ex.expense_date,
       description: ex.description,
       notes: ex.notes,
@@ -72,10 +82,12 @@ export function ExpensesPage({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (form.amount <= 0) {
-      onNotify('error', 'الرجاء إدخال مبلغ صحيح.');
+      onNotify('error', 'الرجاء إدخال مبلغ صحيح أكبر من صفر.');
       return;
     }
+    setSaving(true);
     try {
       await saveExpense({id: editing?.id, ...form});
       setModalOpen(false);
@@ -84,6 +96,8 @@ export function ExpensesPage({
       void load();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'الفترة مقفلة أو تعذر الحفظ.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -133,6 +147,7 @@ export function ExpensesPage({
                 <tr className="border-b border-[#EBDDF4] bg-[#F3E7FA] text-xs font-bold text-[#4C0585]">
                   <th className="px-4 py-3">الفئة</th>
                   <th className="px-4 py-3">المبلغ</th>
+                  <th className="px-4 py-3">طريقة الدفع</th>
                   <th className="px-4 py-3">التاريخ</th>
                   <th className="px-4 py-3">الوصف</th>
                   <th className="no-print px-4 py-3 text-center">إجراءات</th>
@@ -149,7 +164,12 @@ export function ExpensesPage({
                     <td className="px-4 py-3 font-bold tabular-nums text-red-600">
                       {formatCurrencyFixed(ex.amount)}
                     </td>
-                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">{ex.expense_date}</td>
+                    <td className="px-4 py-3 text-xs font-semibold text-[#6E5A7F]">
+                      {ex.payment_method || 'نقدي'}
+                    </td>
+                    <td className="px-4 py-3 tabular-nums text-[#6E5A7F]">
+                      <span dir="ltr">{ex.expense_date}</span>
+                    </td>
                     <td className="px-4 py-3 text-[#422859]">{ex.description || ex.notes || '-'}</td>
                     <td className="no-print px-4 py-3">
                       <div className="flex items-center justify-center gap-1">
@@ -187,19 +207,35 @@ export function ExpensesPage({
 
       <Modal open={modalOpen} title={editing ? 'تعديل مصروف' : 'إضافة مصروف'} onClose={() => setModalOpen(false)}>
         <form onSubmit={handleSave} className="space-y-4">
-          <div>
-            <label className={labelClass}>الفئة *</label>
-            <select
-              className={inputClass}
-              value={form.category}
-              onChange={(e) => setForm({...form, category: e.target.value})}
-            >
-              {EXPENSE_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className={labelClass}>الفئة *</label>
+              <select
+                className={inputClass}
+                value={form.category}
+                onChange={(e) => setForm({...form, category: e.target.value})}
+              >
+                {EXPENSE_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelClass}>طريقة الدفع *</label>
+              <select
+                className={inputClass}
+                value={form.payment_method}
+                onChange={(e) => setForm({...form, payment_method: e.target.value as PaymentMethodType})}
+              >
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -207,7 +243,7 @@ export function ExpensesPage({
               <input
                 type="number"
                 required
-                min={1}
+                min={0.01}
                 step="any"
                 className={`${inputClass} tabular-nums`}
                 value={form.amount || ''}
@@ -245,12 +281,12 @@ export function ExpensesPage({
             />
           </div>
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
               <Check className="h-4 w-4" />
-              حفظ
+              {saving ? 'جاري الحفظ...' : 'حفظ'}
             </button>
           </div>
         </form>
@@ -289,15 +325,16 @@ export function ExpensesPage({
         />
         <ReportCardSection title="تفاصيل المصاريف">
           <ReportDataTable
-            headers={['الفئة', 'المبلغ (د.ل)', 'التاريخ', 'الوصف / الملاحظات']}
+            headers={['الفئة', 'المبلغ (د.ل)', 'طريقة الدفع', 'التاريخ', 'الوصف / الملاحظات']}
             rows={expenses.map((ex) => [
               ex.category,
               formatCurrencyFixed(ex.amount),
+              ex.payment_method || 'نقدي',
               ex.expense_date,
               ex.description || ex.notes || '-',
             ])}
-            ltrColumns={[2]}
-            centerColumns={[2]}
+            ltrColumns={[3]}
+            centerColumns={[2, 3]}
           />
         </ReportCardSection>
       </PrintPreviewModal>
@@ -317,6 +354,7 @@ export function ExpensesPage({
               rows={[
                 ['الفئة', printVoucher.category],
                 ['المبلغ', formatCurrencyFixed(printVoucher.amount)],
+                ['طريقة الدفع', printVoucher.payment_method || 'نقدي'],
                 ['التاريخ', printVoucher.expense_date],
                 ['الوصف', printVoucher.description || '-'],
                 ['ملاحظات', printVoucher.notes || 'لا توجد ملاحظات'],

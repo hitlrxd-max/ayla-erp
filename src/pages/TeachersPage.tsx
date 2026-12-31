@@ -330,11 +330,16 @@ export function TeachersPage({
         onCancel={() => setDeleteTarget(null)}
         onConfirm={async () => {
           if (!deleteTarget) return;
-          await deleteTeacher(deleteTarget.id);
-          setDeleteTarget(null);
-          onNotify('success', 'تم حذف المعلم.');
-          onDataChanged();
-          void load();
+          try {
+            await deleteTeacher(deleteTarget.id);
+            setDeleteTarget(null);
+            onNotify('success', 'تم حذف المعلم.');
+            onDataChanged();
+            void load();
+          } catch (err) {
+            setDeleteTarget(null);
+            onNotify('error', err instanceof Error ? err.message : 'لا يمكن حذف المعلم.');
+          }
         }}
       />
     </div>

@@ -3,9 +3,9 @@ import {ArrowUp} from 'lucide-react';
 import {
   executePromotions,
   getAcademicYears,
-  getGradeEntries,
   getGrades,
   getStudents,
+  getStudentWeightedAverageForYear,
 } from '../db/repository';
 import type {AcademicYear, Grade, Student} from '../types';
 import {formatCurrencyFixed} from '../utils/format';
@@ -32,12 +32,12 @@ export function PromotionPage({
   const [targetYearId, setTargetYearId] = useState(0);
   const [passMark, setPassMark] = useState(50);
   const [decisions, setDecisions] = useState<Record<number, Decision>>({});
+  const [saving, setSaving] = useState(false);
 
   const load = async () => {
-    const [g, y, entries] = await Promise.all([
+    const [g, y] = await Promise.all([
       getGrades(),
       getAcademicYears(),
-      getGradeEntries(),
     ]);
     setGrades(g);
     setYears(y);
@@ -53,15 +53,15 @@ export function PromotionPage({
     const st = activeFrom ? await getStudents({gradeId: activeFrom}) : [];
     setStudents(st);
 
-    const acc = new Map<number, {sum: number; count: number}>();
-    entries.forEach((e) => {
-      const cur = acc.get(e.student_id) ?? {sum: 0, count: 0};
-      cur.sum += e.score;
-      cur.count += 1;
-      acc.set(e.student_id, cur);
-    });
     const m = new Map<number, number>();
-    acc.forEach((v, k) => m.set(k, Math.round(v.sum / v.count)));
+    await Promise.all(
+      st.map(async (student) => {
+        const res = await getStudentWeightedAverageForYear(student.id, student.academic_year_id);
+        if (res.entriesCount > 0) {
+          m.set(student.id, res.average);
+        }
+      })
+    );
     setAvgMap(m);
   };
 
@@ -81,6 +81,7 @@ export function PromotionPage({
   const countNone = students.length - countPromote - countRepeat - countGrad;
 
   const handleExecute = async () => {
+    if (saving) return;
     const list = students
       .filter((s) => decisions[s.id])
       .map((s) => ({student_id: s.id, decision: decisions[s.id] as 'نقل' | 'إعادة' | 'تخرج'}));
@@ -92,11 +93,21 @@ export function PromotionPage({
       onNotify('error', 'الرجاء تحديد الصف والسنة المستهدفين.');
       return;
     }
-    await executePromotions(toGradeId, targetYearId, list);
-    setDecisions({});
-    onNotify('success', `تم تنفيذ القرارات لـ ${list.length} طالب بنجاح.`);
-    onDataChanged();
-    void load();
+    setSaving(true);
+    try {
+      const result = await executePromotions(toGradeId, targetYearId, list);
+      setDecisions({});
+      onNotify(
+        'success',
+        `تم تنفيذ النقل بنجاح — منقول: ${result.promoted}، إعادة: ${result.retained}، تخرج: ${result.graduated}.`
+      );
+      onDataChanged();
+      void load();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر تنفيذ قرارات النقل.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -149,9 +160,9 @@ export function PromotionPage({
               تخرج
             </button>
           </div>
-          <button type="button" onClick={handleExecute} className={primaryBtnClass}>
+          <button type="button" onClick={handleExecute} className={primaryBtnClass} disabled={saving}>
             <ArrowUp className="h-4 w-4" />
-            تنفيذ القرارات
+            {saving ? 'جاري التنفيذ...' : 'تنفيذ القرارات'}
           </button>
         </div>
 

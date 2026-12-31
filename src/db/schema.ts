@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const INITIAL_SCHEMA_SQL = `
 PRAGMA foreign_keys = ON;
@@ -530,6 +530,30 @@ CREATE TABLE IF NOT EXISTS school_settings (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 `;
+
+export const INTEGRITY_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS id_counters (
+  counter_key TEXT PRIMARY KEY,
+  next_val INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS student_enrollments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL,
+  academic_year_id INTEGER NOT NULL,
+  grade_id INTEGER NOT NULL,
+  section_id INTEGER NOT NULL,
+  total_fees REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'منتظم',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(student_id, academic_year_id),
+  FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+  FOREIGN KEY (academic_year_id) REFERENCES academic_years(id),
+  FOREIGN KEY (grade_id) REFERENCES grades(id),
+  FOREIGN KEY (section_id) REFERENCES sections(id)
+);
+`;
+
 
 
 

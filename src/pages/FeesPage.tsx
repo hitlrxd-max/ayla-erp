@@ -1,6 +1,13 @@
 import {useEffect, useState} from 'react';
 import {Check, Pencil, Plus, Trash2} from 'lucide-react';
-import {deleteFee, getAcademicYears, getFees, getGrades, saveFee} from '../db/repository';
+import {
+  applyFeeToUnpaidStudents,
+  deleteFee,
+  getAcademicYears,
+  getFees,
+  getGrades,
+  saveFee,
+} from '../db/repository';
 import type {AcademicYear, Fee, Grade} from '../types';
 import {formatCurrencyFixed} from '../utils/format';
 import {
@@ -29,6 +36,14 @@ export function FeesPage({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Fee | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Fee | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [propagatePrompt, setPropagatePrompt] = useState<{
+    gradeId: number;
+    yearId: number;
+    amount: number;
+    count: number;
+    gradeName: string;
+  } | null>(null);
 
   const [form, setForm] = useState({
     grade_id: 0,
@@ -76,6 +91,7 @@ export function FeesPage({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!form.grade_id || !form.academic_year_id) {
       onNotify('error', 'الرجاء إضافة الصفوف والسنة الدراسية أولاً.');
       return;
@@ -84,11 +100,28 @@ export function FeesPage({
       onNotify('error', 'الرجاء إدخال قيمة صحيحة أكبر من صفر.');
       return;
     }
-    await saveFee({id: editing?.id, ...form});
-    setModalOpen(false);
-    onNotify('success', editing ? 'تم تحديث الرسوم.' : 'تمت إضافة الرسوم بنجاح.');
-    onDataChanged();
-    void load();
+    setSaving(true);
+    try {
+      const res = await saveFee({id: editing?.id, ...form});
+      setModalOpen(false);
+      onNotify('success', editing ? 'تم تحديث الرسوم.' : 'تمت إضافة الرسوم بنجاح.');
+      onDataChanged();
+      void load();
+      if (res.unpaidStudentsCount > 0) {
+        const gradeName = grades.find((g) => g.id === form.grade_id)?.name ?? 'الصف';
+        setPropagatePrompt({
+          gradeId: form.grade_id,
+          yearId: form.academic_year_id,
+          amount: form.amount,
+          count: res.unpaidStudentsCount,
+          gradeName,
+        });
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ الرسوم.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -201,6 +234,7 @@ export function FeesPage({
                 type="number"
                 required
                 min={1}
+                step="any"
                 className={`${inputClass} tabular-nums`}
                 value={form.amount || ''}
                 onChange={(e) => setForm({...form, amount: Number(e.target.value)})}
@@ -216,12 +250,12 @@ export function FeesPage({
             </div>
           </div>
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
               <Check className="h-4 w-4" />
-              حفظ
+              {saving ? 'جاري الحفظ...' : 'حفظ'}
             </button>
           </div>
         </form>
@@ -234,11 +268,41 @@ export function FeesPage({
         onCancel={() => setDeleteTarget(null)}
         onConfirm={async () => {
           if (!deleteTarget) return;
-          await deleteFee(deleteTarget.id);
-          setDeleteTarget(null);
-          onNotify('success', 'تم حذف الرسوم.');
-          onDataChanged();
-          void load();
+          try {
+            await deleteFee(deleteTarget.id);
+            setDeleteTarget(null);
+            onNotify('success', 'تم حذف الرسوم.');
+            onDataChanged();
+            void load();
+          } catch (err) {
+            setDeleteTarget(null);
+            onNotify('error', err instanceof Error ? err.message : 'تعذر حذف الرسوم.');
+          }
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(propagatePrompt)}
+        title="تطبيق الرسم الجديد على الطلاب غير المسددين"
+        message={`يوجد ${propagatePrompt?.count ?? 0} طالب في صف "${propagatePrompt?.gradeName}" لم يسددوا أي دفعة في هذه السنة. هل تريد تحديث رسومهم إلى ${formatCurrencyFixed(propagatePrompt?.amount)}؟`}
+        confirmLabel="نعم، طبّق التعديل"
+        onCancel={() => setPropagatePrompt(null)}
+        onConfirm={async () => {
+          if (!propagatePrompt) return;
+          try {
+            const updated = await applyFeeToUnpaidStudents(
+              propagatePrompt.gradeId,
+              propagatePrompt.yearId,
+              propagatePrompt.amount
+            );
+            setPropagatePrompt(null);
+            onNotify('success', `تم تحديث الرسوم لـ ${updated} طالب غير مسدد.`);
+            onDataChanged();
+            void load();
+          } catch (err) {
+            setPropagatePrompt(null);
+            onNotify('error', err instanceof Error ? err.message : 'تعذر تطبيق الرسم على الطلاب.');
+          }
         }}
       />
     </div>

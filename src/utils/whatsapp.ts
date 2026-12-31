@@ -1,3 +1,5 @@
+import {formatLocalDateISO} from './format';
+
 export const WHATSAPP_VARIABLES = [
   {token: '{اسم_الولي}', label: 'اسم الولي'},
   {token: '{اسم_الطالب}', label: 'اسم الطالب'},
@@ -129,7 +131,7 @@ export function applyTemplateVariables(
   }
 ): string {
   const now = new Date();
-  const defaultDate = values.date ?? now.toISOString().slice(0, 10);
+  const defaultDate = values.date ?? formatLocalDateISO(now);
   const defaultTime =
     values.time ??
     `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;

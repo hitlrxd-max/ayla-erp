@@ -42,7 +42,8 @@ export function GradesExamsPage({
   const [gradeId, setGradeId] = useState<number>(0);
   const [subjectId, setSubjectId] = useState<number>(0);
   const [examId, setExamId] = useState<number>(0);
-  const [scores, setScores] = useState<Record<number, number>>({});
+  const [scores, setScores] = useState<Record<number, string>>({});
+  const [saving, setSaving] = useState(false);
 
   const [examModal, setExamModal] = useState(false);
   const [examForm, setExamForm] = useState({
@@ -79,9 +80,9 @@ export function GradesExamsPage({
         existingMap[row.student_id] = row.score;
       }
     }
-    const nextScores: Record<number, number> = {};
+    const nextScores: Record<number, string> = {};
     st.forEach((s) => {
-      nextScores[s.id] = existingMap[s.id] ?? 0;
+      nextScores[s.id] = existingMap[s.id] !== undefined ? String(existingMap[s.id]) : '';
     });
     setScores(nextScores);
   };
@@ -91,42 +92,67 @@ export function GradesExamsPage({
   }, [refreshKey, gradeId, subjectId, examId]);
 
   const handleSaveClassGrades = async () => {
+    if (saving) return;
     if (!subjectId || !examId || !yearId || students.length === 0) {
       onNotify('error', 'الرجاء التأكد من توفر السنة الدراسية والمادة والاختبار والطلاب أولاً.');
       return;
     }
-    await saveBulkGrades(
-      subjectId,
-      examId,
-      yearId,
-      students.map((s) => ({student_id: s.id, score: Math.min(100, Math.max(0, Number(scores[s.id] ?? 0)))}))
-    );
-    onNotify('success', 'تم حفظ درجات الصف بنجاح.');
-    onDataChanged();
-    void load();
+    const payload = students.map((s) => {
+      const raw = (scores[s.id] ?? '').trim();
+      if (raw === '') return {student_id: s.id, score: null};
+      const num = Number(raw);
+      return {
+        student_id: s.id,
+        score: Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : null,
+      };
+    });
+    const enteredCount = payload.filter((p) => p.score !== null).length;
+    if (enteredCount === 0) {
+      onNotify('error', 'لم يتم إدخال أي درجة لحفظها (الدرجات الفارغة لا تُحفظ كصفر).');
+      return;
+    }
+    setSaving(true);
+    try {
+      const savedCount = await saveBulkGrades(subjectId, examId, yearId, payload);
+      onNotify('success', `تم حفظ ${savedCount} درجة بنجاح (تم تجاهل الخانات الفارغة).`);
+      onDataChanged();
+      void load();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ الدرجات.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleAddExam = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!examForm.name.trim()) return;
+    if (saving || !examForm.name.trim()) return;
     if (!yearId) {
       onNotify('error', 'الرجاء إضافة سنة دراسية وتفعيلها أولاً.');
       return;
     }
-    await saveExam({
-      name: examForm.name,
-      term: examForm.term,
-      weight_percent: examForm.weight_percent,
-      weight_label:
-        examForm.weight_percent >= 50
-          ? `امتحان نهاية الفصل – ${examForm.weight_percent}%`
-          : `أعمال الفصل – ${examForm.weight_percent}%`,
-      academic_year_id: yearId,
-    });
-    setExamModal(false);
-    setExamForm({name: '', term: 'الفصل الأول', weight_percent: 30});
-    onNotify('success', 'تمت إضافة الاختبار.');
-    void load();
+    setSaving(true);
+    try {
+      await saveExam({
+        name: examForm.name,
+        term: examForm.term,
+        weight_percent: examForm.weight_percent,
+        weight_label:
+          examForm.weight_percent >= 50
+            ? `امتحان نهاية الفصل – ${examForm.weight_percent}%`
+            : `أعمال الفصل – ${examForm.weight_percent}%`,
+        academic_year_id: yearId,
+      });
+      setExamModal(false);
+      setExamForm({name: '', term: 'الفصل الأول', weight_percent: 30});
+      onNotify('success', 'تمت إضافة الاختبار.');
+      onDataChanged();
+      void load();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر إضافة الاختبار.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -136,7 +162,7 @@ export function GradesExamsPage({
         <div className="mb-4">
           <h2 className="text-base font-bold text-[#1F0D30]">إدخال درجات جماعي</h2>
           <p className="text-xs text-[#6E5A7F]">
-            اختر الصف والمادة والاختبار، واكتب درجة كل طالب مباشرة، ثم احفظ الصف بضغطة واحدة.
+            اختر الصف والمادة والاختبار، واكتب درجة كل طالب مباشرة. الخانات الفارغة لن تُحفظ كصفر.
           </p>
         </div>
 
@@ -186,9 +212,11 @@ export function GradesExamsPage({
                         type="number"
                         min={0}
                         max={100}
-                        value={scores[st.id] ?? 0}
+                        step="any"
+                        placeholder="—"
+                        value={scores[st.id] ?? ''}
                         onChange={(e) =>
-                          setScores((prev) => ({...prev, [st.id]: Number(e.target.value)}))
+                          setScores((prev) => ({...prev, [st.id]: e.target.value}))
                         }
                         className="w-24 rounded-lg border border-[#D5BBE6] px-3 py-1.5 text-center font-bold tabular-nums focus:border-[#4C0585] focus:outline-none focus:ring-2 focus:ring-[#4C0585]/20"
                       />
@@ -201,9 +229,9 @@ export function GradesExamsPage({
         )}
 
         <div className="mt-4 flex justify-end">
-          <button type="button" onClick={handleSaveClassGrades} className={primaryBtnClass}>
+          <button type="button" onClick={handleSaveClassGrades} className={primaryBtnClass} disabled={saving}>
             <Check className="h-4 w-4" />
-            حفظ درجات الصف
+            {saving ? 'جاري الحفظ...' : 'حفظ درجات الصف'}
           </button>
         </div>
       </section>
@@ -241,9 +269,13 @@ export function GradesExamsPage({
                       <button
                         type="button"
                         onClick={async () => {
-                          await deleteGradeEntry(en.id);
-                          onNotify('success', 'تم حذف الدرجة.');
-                          void load();
+                          try {
+                            await deleteGradeEntry(en.id);
+                            onNotify('success', 'تم حذف الدرجة.');
+                            void load();
+                          } catch (err) {
+                            onNotify('error', err instanceof Error ? err.message : 'تعذر حذف الدرجة.');
+                          }
                         }}
                         className="rounded-lg p-1.5 text-[#6E5A7F] hover:bg-red-50 hover:text-red-600 cursor-pointer"
                       >
@@ -294,9 +326,14 @@ export function GradesExamsPage({
                       <button
                         type="button"
                         onClick={async () => {
-                          await deleteExam(ex.id);
-                          onNotify('success', 'تم حذف الاختبار.');
-                          void load();
+                          try {
+                            await deleteExam(ex.id);
+                            onNotify('success', 'تم حذف الاختبار.');
+                            onDataChanged();
+                            void load();
+                          } catch (err) {
+                            onNotify('error', err instanceof Error ? err.message : 'تعذر حذف الاختبار.');
+                          }
                         }}
                         className="rounded-lg p-1.5 text-[#6E5A7F] hover:bg-red-50 hover:text-red-600 cursor-pointer"
                       >
@@ -350,11 +387,11 @@ export function GradesExamsPage({
             </div>
           </div>
           <div className="flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-            <button type="button" onClick={() => setExamModal(false)} className={secondaryBtnClass}>
+            <button type="button" onClick={() => setExamModal(false)} className={secondaryBtnClass} disabled={saving}>
               إلغاء
             </button>
-            <button type="submit" className={primaryBtnClass}>
-              حفظ
+            <button type="submit" className={primaryBtnClass} disabled={saving}>
+              {saving ? 'جاري الحفظ...' : 'حفظ'}
             </button>
           </div>
         </form>

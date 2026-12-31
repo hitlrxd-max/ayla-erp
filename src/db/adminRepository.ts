@@ -1,4 +1,4 @@
-import {execute, getDB, queryAll, queryOne} from './client';
+import {execute, getDB, nextCounterValue, queryAll, queryOne, withTransaction} from './client';
 import type {
   AppUser,
   AppUserRole,
@@ -145,56 +145,72 @@ export async function saveEmployee(input: {
     return queryOne<StaffMember>(db, 'SELECT * FROM staff WHERE id = ?', [input.id])!;
   }
 
-  const maxId = queryOne<{m: number}>(db, 'SELECT COALESCE(MAX(id), 0) AS m FROM staff')?.m ?? 0;
-  const code = `EMP-${String(maxId + 1).padStart(3, '0')}`;
-  const uuid = generateUUID();
-  execute(
-    db,
-    `INSERT INTO staff (
-       uuid, code, full_name, national_id, role_title, phone,
-       base_salary, annual_leave_balance, address, is_active, created_by, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'admin', ?)`,
-    [uuid, code, fullName, nationalId, roleTitle, phone, baseSalary, leaveBalance, address, ts]
-  );
-  const created = queryOne<StaffMember>(db, 'SELECT * FROM staff WHERE uuid = ?', [uuid])!;
-  await enqueueAdminSync('staff', uuid, 'CREATE', {
-    id: created.id,
-    code,
-    full_name: fullName,
-    national_id: nationalId,
-    role_title: roleTitle,
-    phone,
-    base_salary: baseSalary,
-    annual_leave_balance: leaveBalance,
-    address,
-    updated_at: ts,
+  return withTransaction(async (tdb) => {
+    const maxId = queryOne<{m: number}>(tdb, 'SELECT COALESCE(MAX(id), 0) AS m FROM staff')?.m ?? 0;
+    const seq = nextCounterValue(tdb, 'staff_code', maxId + 1);
+    const code = `EMP-${String(seq).padStart(3, '0')}`;
+    const uuid = generateUUID();
+    execute(
+      tdb,
+      `INSERT INTO staff (
+         uuid, code, full_name, national_id, role_title, phone,
+         base_salary, annual_leave_balance, address, is_active, created_by, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'admin', ?)`,
+      [uuid, code, fullName, nationalId, roleTitle, phone, baseSalary, leaveBalance, address, ts]
+    );
+    const created = queryOne<StaffMember>(tdb, 'SELECT * FROM staff WHERE uuid = ?', [uuid])!;
+    await enqueueAdminSync('staff', uuid, 'CREATE', {
+      id: created.id,
+      code,
+      full_name: fullName,
+      national_id: nationalId,
+      role_title: roleTitle,
+      phone,
+      base_salary: baseSalary,
+      annual_leave_balance: leaveBalance,
+      address,
+      updated_at: ts,
+    });
+    await appendAuditEntry({
+      entityType: 'staff',
+      entityId: created.id,
+      action: 'CREATE',
+      summary: `إضافة موظف جديد: ${fullName}`,
+      sectionLabel: 'الموظفون',
+    });
+    return created;
   });
-  await appendAuditEntry({
-    entityType: 'staff',
-    entityId: created.id,
-    action: 'CREATE',
-    summary: `إضافة موظف جديد: ${fullName}`,
-    sectionLabel: 'الموظفون',
-  });
-  return created;
 }
 
 export async function deleteEmployee(id: number): Promise<void> {
   const db = await getDB();
   const existing = queryOne<StaffMember>(db, 'SELECT * FROM staff WHERE id = ?', [id]);
   if (!existing) return;
-  execute(db, 'DELETE FROM staff WHERE id = ?', [id]);
-  execute(db, "DELETE FROM staff_attendance WHERE person_type = 'staff' AND person_id = ?", [id]);
-  await enqueueAdminSync('staff', existing.uuid || String(id), 'DELETE', {
-    id,
-    updated_at: nowISO(),
-  });
-  await appendAuditEntry({
-    entityType: 'staff',
-    entityId: id,
-    action: 'DELETE',
-    summary: `حذف الموظف: ${existing.full_name}`,
-    sectionLabel: 'الموظفون',
+  const payrollCount =
+    queryOne<{c: number}>(
+      db,
+      "SELECT COUNT(*) AS c FROM payroll_payments WHERE person_type = 'staff' AND person_id = ?",
+      [id]
+    )?.c ?? 0;
+  if (payrollCount > 0) {
+    throw new Error(
+      `لا يمكن حذف الموظف "${existing.full_name}" لوجود ${payrollCount} حركة صرف رواتب مرتبطة به.`
+    );
+  }
+  await withTransaction(async (tdb) => {
+    execute(tdb, 'DELETE FROM staff WHERE id = ?', [id]);
+    execute(tdb, "DELETE FROM staff_attendance WHERE person_type = 'staff' AND person_id = ?", [id]);
+    await enqueueAdminSync('staff', existing.uuid || String(id), 'DELETE', {
+      id,
+      updated_at: nowISO(),
+    });
+    await appendAuditEntry({
+      entityType: 'staff',
+      entityId: id,
+      action: 'DELETE',
+      summary: `حذف الموظف: ${existing.full_name}`,
+      sectionLabel: 'الموظفون',
+    });
   });
 }
 

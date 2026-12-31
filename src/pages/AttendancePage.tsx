@@ -8,7 +8,7 @@ import {
   saveBulkAttendance,
 } from '../db/repository';
 import type {AttendanceRecord, Grade, Student} from '../types';
-import {getTodayISO} from '../utils/format';
+import {formatLocalDateISO, getTodayISO} from '../utils/format';
 import {
   EmptyState,
   inputClass,
@@ -40,7 +40,7 @@ export function AttendancePage({
   const [fromDate, setFromDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 14);
-    return d.toISOString().slice(0, 10);
+    return formatLocalDateISO(d);
   });
   const [toDate, setToDate] = useState(today);
   const [search, setSearch] = useState('');
@@ -50,6 +50,8 @@ export function AttendancePage({
   const [printOpen, setPrintOpen] = useState(false);
   const [bulkStudents, setBulkStudents] = useState<Student[]>([]);
   const [bulkStatus, setBulkStatus] = useState<Record<number, AttendanceRecord['status']>>({});
+  const [bulkNotes, setBulkNotes] = useState<Record<number, string>>({});
+  const [saving, setSaving] = useState(false);
 
   const load = async () => {
     const g = await getGrades();
@@ -76,26 +78,54 @@ export function AttendancePage({
       onNotify('error', 'الرجاء إضافة صف دراسي أولاً من صفحة «الصفوف والشعب».');
       return;
     }
-    const st = await getStudents({gradeId: selectedGradeId});
-    setBulkStudents(st);
-    const init: Record<number, AttendanceRecord['status']> = {};
-    st.forEach((s) => {
-      init[s.id] = 'حاضر';
-    });
-    setBulkStatus(init);
-    setBulkOpen(true);
+    try {
+      const [st, existing] = await Promise.all([
+        getStudents({gradeId: selectedGradeId}),
+        getAttendance({
+          gradeId: selectedGradeId,
+          fromDate: selectedDate,
+          toDate: selectedDate,
+        }),
+      ]);
+      const existingByStudent = new Map(existing.map((r) => [r.student_id, r]));
+      setBulkStudents(st);
+      const initStatus: Record<number, AttendanceRecord['status']> = {};
+      const initNotes: Record<number, string> = {};
+      st.forEach((s) => {
+        const saved = existingByStudent.get(s.id);
+        initStatus[s.id] = saved ? saved.status : 'حاضر';
+        initNotes[s.id] = saved ? saved.notes || '' : '';
+      });
+      setBulkStatus(initStatus);
+      setBulkNotes(initNotes);
+      setBulkOpen(true);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر تحميل بيانات الحضور.');
+    }
   };
 
   const handleSaveBulk = async () => {
-    await saveBulkAttendance(
-      selectedGradeId,
-      selectedDate,
-      bulkStudents.map((s) => ({student_id: s.id, status: bulkStatus[s.id] ?? 'حاضر'}))
-    );
-    setBulkOpen(false);
-    onNotify('success', `تم حفظ حضور الصف ليوم ${selectedDate}.`);
-    onDataChanged();
-    void load();
+    if (saving) return;
+    setSaving(true);
+    try {
+      await saveBulkAttendance(
+        selectedGradeId,
+        selectedDate,
+        bulkStudents.map((s) => ({
+          student_id: s.id,
+          status: bulkStatus[s.id] ?? 'حاضر',
+          notes: bulkNotes[s.id] ?? '',
+        }))
+      );
+      setBulkOpen(false);
+      onNotify('success', `تم حفظ حضور الصف ليوم ${selectedDate}.`);
+      onDataChanged();
+      void load();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'تعذر حفظ الحضور.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const statusColor = (status: AttendanceRecord['status']) => {
@@ -251,11 +281,23 @@ export function AttendancePage({
             bulkStudents.map((st) => (
               <div
                 key={st.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-[#EBDDF4] px-3.5 py-2.5"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#EBDDF4] px-3.5 py-2.5"
               >
-                <span className="text-sm font-bold text-[#1F0D30]">{st.full_name}</span>
+                <span className="min-w-[140px] flex-1 text-sm font-bold text-[#1F0D30]">{st.full_name}</span>
+                <input
+                  type="text"
+                  placeholder="ملاحظة..."
+                  value={bulkNotes[st.id] ?? ''}
+                  onChange={(e) =>
+                    setBulkNotes((prev) => ({
+                      ...prev,
+                      [st.id]: e.target.value,
+                    }))
+                  }
+                  className={`${inputClass} w-40 py-1.5 text-xs`}
+                />
                 <select
-                  className={`${inputClass} w-32 py-1.5 text-xs font-semibold`}
+                  className={`${inputClass} w-28 py-1.5 text-xs font-semibold`}
                   value={bulkStatus[st.id] ?? 'حاضر'}
                   onChange={(e) =>
                     setBulkStatus((prev) => ({
@@ -274,12 +316,17 @@ export function AttendancePage({
           )}
         </div>
         <div className="mt-5 flex items-center justify-end gap-3 border-t border-[#EBDDF4] pt-4">
-          <button type="button" onClick={() => setBulkOpen(false)} className={secondaryBtnClass}>
+          <button type="button" onClick={() => setBulkOpen(false)} className={secondaryBtnClass} disabled={saving}>
             إلغاء
           </button>
-          <button type="button" onClick={handleSaveBulk} className={primaryBtnClass} disabled={bulkStudents.length === 0}>
+          <button
+            type="button"
+            onClick={handleSaveBulk}
+            className={primaryBtnClass}
+            disabled={saving || bulkStudents.length === 0}
+          >
             <Check className="h-4 w-4" />
-            حفظ الجميع
+            {saving ? 'جاري الحفظ...' : 'حفظ الجميع'}
           </button>
         </div>
       </Modal>
