@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build artifacts
+dist/
+dist-ssr/
+dev-dist/
+*.local
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases & backups
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+backups/
+*.bak
+
+# Temp, caches & coverage
+*.tmp
+*.temp
+.cache/
+coverage/
+.turbo/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+
+# IDE & local tooling
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.aistudio/

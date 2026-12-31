@@ -1,0 +1,267 @@
+@import "tailwindcss";
+
+@theme {
+  /* === Ayla ERP Core Brand Palette === */
+  --color-ayla-light: #FFFDFE;
+  --color-ayla-lavender: #DBB5EE;
+  --color-ayla-lavender-hover: #CEA2E5;
+  --color-ayla-lavender-soft: #F3E7FA;
+  --color-ayla-purple: #4C0585;
+  --color-ayla-purple-hover: #3B0468;
+  --color-ayla-purple-active: #2E0352;
+
+  /* === Unified Semantic Design Tokens === */
+  --color-ayla-primary: #4C0585;
+  --color-ayla-primary-hover: #3B0468;
+  --color-ayla-accent: #DBB5EE;
+  --color-ayla-canvas: #FFFDFE;
+  --color-ayla-bg: #FBF7FE;
+  --color-ayla-surface: #422859;
+  --color-ayla-ink: #1F0D30;
+  --color-ayla-border: #EBDDF4;
+  --color-ayla-border-strong: #D5BBE6;
+  --color-ayla-muted: #6E5A7F;
+  --color-ayla-hover: #F6EEFB;
+
+  /* === Financial Semantic Exceptions === */
+  --color-ayla-paid: #15803D;
+  --color-ayla-overdue: #B91C1C;
+  --color-ayla-warning: #B45309;
+
+  --font-sans: "Cairo", "Tajawal", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  font-family: "Cairo", "Tajawal", system-ui, -apple-system, sans-serif;
+  --ayla-bg: #FBF7FE;
+  --ayla-canvas: #FFFDFE;
+  --ayla-lavender: #DBB5EE;
+  --ayla-lavender-soft: #F3E7FA;
+  --ayla-purple: #4C0585;
+  --ayla-purple-hover: #3B0468;
+  --ayla-ink: #1F0D30;
+  --ayla-muted: #6E5A7F;
+  --ayla-border: #EBDDF4;
+  --ayla-border-strong: #D5BBE6;
+}
+
+body {
+  direction: rtl;
+  background-color: var(--ayla-bg);
+  color: var(--ayla-ink);
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle lavender scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D9C3E8;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #B997D0;
+}
+
+/* Print Styles */
+@media print {
+  @page {
+    size: auto;
+    margin: 12mm;
+  }
+
+  body {
+    background: #FFFDFE !important;
+    color: #1F0D30 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-expand {
+    overflow: visible !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+    font-size: 11px !important;
+  }
+
+  th:not(.invoice-table th):not(.report-table th),
+  td:not(.invoice-table td):not(.report-table td) {
+    border: 1px solid #D5BBE6 !important;
+    padding: 6px 8px !important;
+  }
+
+  thead {
+    display: table-header-group !important;
+    background: #F3E7FA !important;
+    color: #4C0585 !important;
+  }
+
+  tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* Dedicated single-page A4 mode when printing Tuition Fee Invoice */
+  body.printing-invoice {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFFDFE !important;
+  }
+
+  body.printing-invoice > *:not(.invoice-print-portal) {
+    display: none !important;
+  }
+
+  body.printing-invoice > .invoice-print-portal {
+    display: block !important;
+    position: static !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 210mm !important;
+    height: 296mm !important;
+    overflow: hidden !important;
+    background: #FFFDFE !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .invoice-sheet-print {
+    page: invoice-page;
+    width: 210mm !important;
+    height: 296mm !important;
+    max-height: 296mm !important;
+    overflow: hidden !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .invoice-sheet-print * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Unified PrintableReportLayout mode (Portrait & Landscape, multi-page safe) */
+  body.printing-report {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFFDFE !important;
+  }
+
+  body.printing-report > *:not(.report-print-portal) {
+    display: none !important;
+  }
+
+  body.printing-report > .report-print-portal {
+    display: block !important;
+    position: static !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    background: #FFFDFE !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .report-sheet-portrait {
+    page: report-portrait;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+  }
+
+  .report-sheet-landscape {
+    page: report-landscape;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+  }
+
+  .report-sheet-print * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .report-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .report-table thead {
+    display: table-header-group !important;
+  }
+
+  .report-table tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}
+
+@page invoice-page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@page report-portrait {
+  size: A4 portrait;
+  margin: 8mm 6mm 10mm 6mm;
+}
+
+@page report-landscape {
+  size: A4 landscape;
+  margin: 8mm 6mm 9mm 6mm;
+}
+
+.print-only,
+.invoice-print-portal,
+.report-print-portal {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

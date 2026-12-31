@@ -1,0 +1,6 @@
+{
+  "name": "آيلا | Ayla ERP",
+  "description": "نظام آيلا لإدارة المدارس — تطبيق ويب تقدمي (PWA) عربي يعمل محلياً أولاً بقاعدة بيانات SQLite جاهزة للمزامنة السحابية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
